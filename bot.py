@@ -659,7 +659,7 @@ async def help_command(interaction: discord.Interaction):
             "Book a specific court and time.\n"
             "Uses direct HTTP API for fastest booking.\n"
             "**Required:** `time`, `duration`\n"
-            "**Optional:** `date`, `court`, `wait_until`\n"
+            "**Optional:** `date`, `court`, `wait_until`, `private`\n"
             "`court` can be a single court or a priority list: `5C,6A,6B`\n"
             "```/book time:21:00 duration:2 court:5C,6A```"
         ),
@@ -2108,6 +2108,7 @@ async def schedule_openplay(
     booking_time="Court time to book (e.g., 21:00 for 9 PM)",
     duration="Duration in hours (1, 1.5, 2, 2.5, or 3)",
     court="Specific court to book (or 'any' for auto-select)",
+    private="Keep this booking off the sign-up app and the WhatsApp group",
 )
 @app_commands.choices(day=_booking_day_choices())
 @app_commands.choices(duration=[
@@ -2125,6 +2126,7 @@ async def schedule_book(
     booking_time: str,
     duration: float,
     court: str = "any",
+    private: bool = False,
 ):
     """Schedule a recurring court booking."""
     # Check credentials
@@ -2162,6 +2164,7 @@ async def schedule_book(
         "booking_time": booking_time,
         "duration": duration,
         "court": court,
+        "private": private,
     }
 
     # Save schedule
@@ -2190,11 +2193,13 @@ async def schedule_book(
     embed.add_field(name="Books For", value=f"{books_date} @ {booking_time_12h}", inline=True)
     embed.add_field(name="Duration", value=f"{duration}h", inline=True)
     embed.add_field(name="Court", value=court_display, inline=True)
+    if private:
+        embed.add_field(name="Private", value="Not posted to the group or the sign-up app", inline=False)
     embed.add_field(name="Schedule ID", value=f"#{schedule_id}", inline=True)
     embed.set_footer(text="Use /schedule list to view, /schedule remove to delete.")
 
     await interaction.response.send_message(embed=embed, ephemeral=True)
-    log.info(f"User {interaction.user.id} created schedule #{schedule_id}: book on {day_name} at {run_time} for {booking_time}")
+    log.info(f"User {interaction.user.id} created schedule #{schedule_id}: book on {day_name} at {run_time} for {booking_time}, private={private}")
 
     # Immediately schedule the task (don't wait for 5-minute check)
     sched = {
@@ -2219,6 +2224,7 @@ async def schedule_book(
     booking_time="Court time to book (HH:MM 24h)",
     duration="Duration in hours",
     court="Specific court to book (or 'any' for auto-select)",
+    private="Keep this booking off the sign-up app and the WhatsApp group",
 )
 @app_commands.choices(duration=[
     app_commands.Choice(name="1 hour", value=1.0),
@@ -2240,6 +2246,7 @@ async def schedule_once(
     booking_time: str,
     duration: float,
     court: str = "any",
+    private: bool = False,
 ):
     """Schedule a one-time court booking (same options as /book + run time)."""
     # Check credentials
@@ -2314,6 +2321,7 @@ async def schedule_once(
         "booking_time": booking_time,
         "duration": duration,
         "court": court,
+        "private": private,
     }
 
     schedule_id = save_schedule(
@@ -2339,11 +2347,13 @@ async def schedule_once(
     embed.add_field(name="Duration", value=f"{duration}h", inline=True)
     court_display = "Any" if court.lower() == "any" else court.replace("Pickleball Court ", "").replace(" (Bubble B)", "")
     embed.add_field(name="Court", value=court_display, inline=True)
+    if private:
+        embed.add_field(name="Private", value="Not posted to the group or the sign-up app", inline=False)
     embed.add_field(name="Schedule ID", value=f"#{schedule_id}", inline=True)
     embed.set_footer(text="Use /schedule list to view, /schedule remove to delete.")
 
     await interaction.response.send_message(embed=embed, ephemeral=True)
-    log.info(f"User {interaction.user.id} created one-time booking schedule #{schedule_id}: run at {when_display}, booking {booking_time}")
+    log.info(f"User {interaction.user.id} created one-time booking schedule #{schedule_id}: run at {when_display}, booking {booking_time}, private={private}")
 
     # Immediately schedule the task
     sched = {
@@ -2624,6 +2634,8 @@ async def schedule_list(interaction: discord.Interaction):
                 f"**Status:** {status} • Last: {last_run}",
                 f"**Court:** {court_display}",
             ]
+            if params.get("private"):
+                desc_lines.append("**Private:** Not posted to the group or the sign-up app")
             desc = "\n".join(desc_lines)
         else:
             id_suffix = " ⏱️" if one_time else " ♾️"
@@ -3134,6 +3146,10 @@ async def run_scheduled_task(sched: dict):
         # Add court if specified
         if court and court.lower() != "any":
             cmd.extend(["--court", court])
+        # Schedules saved before the private option have no "private" key.
+        private = bool(params.get("private"))
+        if private:
+            cmd.append("--private")
 
         court_display = "Any" if court.lower() == "any" else court.replace("Pickleball Court ", "").replace(" (Bubble B)", "")
         booking_time_12h = _format_12h(booking_time)
@@ -3144,6 +3160,7 @@ async def run_scheduled_task(sched: dict):
                 await user.send(
                     f"🕐 **Scheduled Booking Starting** (Schedule #{sched['id']})\n"
                     f"Booking court for **{booking_time_12h}** ({duration}h) — Court: {court_display}"
+                    + (" — Private" if private else "")
                 )
             except:
                 pass

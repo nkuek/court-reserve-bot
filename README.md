@@ -174,7 +174,8 @@ Run bookings via Discord commands instead of the command line.
 | `/cancel`                     | Cancel a running task              |
 | `/schedule list`              | View your scheduled tasks          |
 | `/schedule openplay`          | Schedule recurring open play       |
-| `/schedule book`              | Schedule recurring court booking   |
+| `/schedule book`              | Schedule recurring court booking (also takes `private:True`) |
+| `/schedule once`              | Schedule a one-time court booking (also takes `private:True`) |
 | `/ping`                       | Check if bot is online             |
 
 ## WhatsApp group sign-up post
