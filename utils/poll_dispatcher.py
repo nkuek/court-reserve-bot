@@ -1,8 +1,9 @@
 """Background loops for the WhatsApp group.
 
-One sends queued posts once their send time passes. One relays the sign-up app's final lineups
-and waitlist move-ups. One shares the group's members with the app for tagging. The roster loop
-in utils/roster_loop.py copies posted lineups onto the bot's CourtReserve reservations.
+One sends queued posts once their send time passes. One relays the sign-up app's final lineups,
+waitlist move-ups, and short-court offers. One shares the group's members with the app for tagging.
+The roster loop in utils/roster_loop.py copies posted lineups onto the bot's CourtReserve
+reservations. The claim loop in utils/court_offers.py hands offered courts to the members who reply.
 """
 
 import asyncio
@@ -14,6 +15,7 @@ from discord.ext import tasks
 from utils.discord import send_discord_notification
 from utils.poll_queue import due_polls, mark_attempt, mark_failed, mark_sent
 from utils import signup_app
+from utils.court_offers import post_offer, watch_offer_claims
 from utils.roster_loop import sync_rosters
 from utils.signup_app import signup_post
 from utils.whatsapp import POLL_OPTIONS, group_members, is_configured, member_label, send_message, send_poll
@@ -88,6 +90,9 @@ async def relay_app_outbox():
         for item in box["notices"]:
             nid = item["id"]
             await _post_once(("notice", str(nid)), item["text"], item["mentions"], lambda: signup_app.mark_notice_sent(nid))
+        # The app lists no offers before its takeover routes ship.
+        for item in box.get("offers", []):
+            await post_offer(item)
         _outbox_failing = False
     except Exception as e:
         # This repeats every minute while the app or sidecar is down. One line is enough.
@@ -117,7 +122,7 @@ def start_poll_dispatcher() -> None:
     if not signup_app.is_configured():
         log.info("Sign-up app not configured, lineup relay disabled")
         return
-    for loop in (relay_app_outbox, sync_group_members, sync_rosters):
+    for loop in (relay_app_outbox, sync_group_members, sync_rosters, watch_offer_claims):
         if not loop.is_running():
             loop.start()
-    log.info("Sign-up app lineup relay, member sync, and CourtReserve roster sync started")
+    log.info("Sign-up app lineup relay, member sync, CourtReserve roster sync, and court offer claims started")

@@ -77,15 +77,16 @@ class CourtOfferTest(unittest.TestCase):
         self.mark.assert_called_once_with(DAY, START)
         self.messages = [
             msg(-5, "early@lid", "Early", "take 8A"),
-            msg(10, "kim@lid", "Kim", "Take 8a please!"),
+            msg(10, "kim@lid", "K Lee", "Take 8a please!"),
             msg(20, "di@lid", "Di", "take 8A"),
         ]
         self.take.side_effect = [{"ok": True, "court": {"court": "8A", "bookedBy": "Kimberly Lee"}}, http_error(409, "Kimberly Lee already took over Court 8A.")]
-        self.players.return_value = [{"name": "Bo", "crName": "Bo B"}, {"name": "Kimberly Lee", "crName": "K Lee"}]
+        # The app maps a display name that matches a CourtReserve name to that person's app name.
+        self.players.return_value = [{"name": "Bo", "crName": "Bo B"}, {"name": "Kimberly Lee", "crName": "Kim L"}]
         self.run_async(self.co.check_claims())
-        self.assertEqual([c.args for c in self.take.call_args_list], [(DAY, START, "8A", "Kim", "kim@lid"), (DAY, START, "8A", "Di", "di@lid")])
+        self.assertEqual([c.args for c in self.take.call_args_list], [(DAY, START, "8A", "K Lee", "kim@lid"), (DAY, START, "8A", "Di", "di@lid")])
         self.assertEqual(self.replies(), ["Kimberly Lee took Court 8A.", "Sorry, Court 8A is already taken."])
-        self.run_jobs.assert_awaited_once_with([{"action": "transfer", "date": DAY, "court": "8A", "to": "K Lee"}])
+        self.run_jobs.assert_awaited_once_with([{"action": "transfer", "date": DAY, "court": "8A", "to": "Kim L"}])
         self.handoff.assert_called_once_with(DAY, "8A", "Kimberly Lee", START)
         self.discord.assert_not_called()
         self.assertEqual(json.loads(self.co.STATE_PATH.read_text())["subs"], {})

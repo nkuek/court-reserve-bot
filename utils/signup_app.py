@@ -113,7 +113,8 @@ def take_over_court(date: str, start: str, court: str, name: str, wa_id: str) ->
     """Gives an offered court to the member who claimed it. The first claim wins.
 
     Raises HTTPError 409 when someone took it first or the offer closed, and 404 when the court is gone.
-    The app links the WhatsApp ID to a person when it knows them, and falls back to the name.
+    The app matches the name to a person by app name or CourtReserve name. It ignores the WhatsApp ID
+    until it can look up a linked person by it.
     """
     return _request("POST", "/bot/courts/takeover", {"date": date, "start": start, "court": court, "name": name, "wa": wa_id})
 
