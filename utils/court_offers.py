@@ -122,7 +122,7 @@ async def _claim(state: dict, offer: dict, court: str, msg: dict) -> None:
             _save_state(state)
             if e.code == 409:
                 log.info(f"{label}: {name}'s claim refused: {error}")
-                await _reply(f"Sorry, Court {court} is already taken." if "already" in error else f"Sorry, Court {court} is closed now.")
+                await _reply(f"Sorry, *Court {court}* is already taken." if "already" in error else f"Sorry, *Court {court}* is closed now.")
             else:
                 log.warning(f"{label}: {name}'s claim got {e.code}: {error}")
             return
@@ -132,7 +132,8 @@ async def _claim(state: dict, offer: dict, court: str, msg: dict) -> None:
     state["subs"][f"{offer['date']} {offer['start']} {court}"] = sub
     _save_state(state)
     log.info(f"{label}: {winner} took it over")
-    await _reply(f"{winner} took Court {court}.")
+    # WhatsApp bolds text between asterisks, so an asterisk inside the name would end the bold early.
+    await _reply(f"*{winner.replace('*', '')}* took *Court {court}*.")
 
 
 def _error_text(e: urllib.error.HTTPError) -> str:

@@ -85,7 +85,7 @@ class CourtOfferTest(unittest.TestCase):
         self.players.return_value = [{"name": "Bo", "crName": "Bo B"}, {"name": "Kimberly Lee", "crName": "Kim L"}]
         self.run_async(self.co.check_claims())
         self.assertEqual([c.args for c in self.take.call_args_list], [(DAY, START, "8A", "K Lee", "kim@lid"), (DAY, START, "8A", "Di", "di@lid")])
-        self.assertEqual(self.replies(), ["Kimberly Lee took Court 8A.", "Sorry, Court 8A is already taken."])
+        self.assertEqual(self.replies(), ["*Kimberly Lee* took *Court 8A*.", "Sorry, *Court 8A* is already taken."])
         self.run_jobs.assert_awaited_once_with([{"action": "transfer", "date": DAY, "court": "8A", "to": "Kim L"}])
         self.handoff.assert_called_once_with(DAY, "8A", "Kimberly Lee", START)
         self.discord.assert_not_called()
@@ -106,7 +106,7 @@ class CourtOfferTest(unittest.TestCase):
         self.take.side_effect = [http_error(409, "Court 7B isn't open to take over."), http_error(404, "That court isn't listed on that date.")]
         self.run_async(self.co.check_claims())
         self.assertEqual([c.args[2:4] for c in self.take.call_args_list], [("7B", "Ann"), ("8A", "Cy")])
-        self.assertEqual(self.replies(), ["Sorry, Court 7B is closed now."])
+        self.assertEqual(self.replies(), ["Sorry, *Court 7B* is closed now."])
         self.run_jobs.assert_not_awaited()
 
     def test_a_reply_at_the_cutoff_is_ignored_and_the_offer_stops_being_watched(self):
@@ -128,7 +128,7 @@ class CourtOfferTest(unittest.TestCase):
             self.run_async(self.co.check_claims())
         self.assertEqual(self.replies(), [])
         self.run_async(self.co.check_claims())
-        self.assertEqual(self.replies(), ["Ann took Court 8A."])
+        self.assertEqual(self.replies(), ["*Ann* took *Court 8A*."])
         self.run_jobs.assert_awaited_once_with([{"action": "transfer", "date": DAY, "court": "8A", "to": "Ann"}])
 
     def test_a_lost_win_retried_into_a_409_naming_the_claimant_still_counts(self):
@@ -138,7 +138,7 @@ class CourtOfferTest(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             self.run_async(self.co.check_claims())
         self.run_async(self.co.check_claims())
-        self.assertEqual(self.replies(), ["ann took Court 8A."])
+        self.assertEqual(self.replies(), ["*ann* took *Court 8A*."])
         self.handoff.assert_called_once_with(DAY, "8A", "ann", START)
 
     def test_a_failed_mark_retries_without_posting_again(self):
