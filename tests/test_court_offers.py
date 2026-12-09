@@ -160,6 +160,23 @@ class CourtOfferTest(unittest.TestCase):
         self.handoff.assert_not_called()
         self.discord.assert_not_called()
 
+    def test_a_long_display_name_is_cut_to_the_app_limit(self):
+        self.post()
+        long_name = "Alexandra " + "x" * 40
+        self.messages = [msg(10, "al@lid", long_name, "take 8A")]
+        self.take.return_value = {"ok": True, "court": {"court": "8A", "bookedBy": long_name[:40]}}
+        self.run_async(self.co.check_claims())
+        self.assertEqual(self.take.call_args.args[3], long_name[:40])
+
+    def test_a_finished_sub_is_forgotten_on_the_next_check(self):
+        self.post()
+        self.messages = [msg(10, "ann@lid", "Ann", "take 8A")]
+        self.take.return_value = {"ok": True, "court": {"court": "8A", "bookedBy": "Ann"}}
+        self.run_async(self.co.check_claims())
+        self.run_async(self.co.check_claims())
+        self.assertEqual(self.co._running, {})
+        self.run_jobs.assert_awaited_once()
+
     def test_a_sub_cut_off_by_a_restart_runs_on_the_next_check(self):
         sub = {"date": DAY, "start": START, "court": "8A", "name": "Ann", "crName": ""}
         self.co.STATE_PATH.write_text(json.dumps({"subs": {f"{DAY} {START} 8A": sub}}))

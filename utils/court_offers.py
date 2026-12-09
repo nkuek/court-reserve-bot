@@ -99,7 +99,8 @@ async def _claim(state: dict, offer: dict, court: str, msg: dict) -> None:
     seen = f"{court} {msg['from']}"
     if seen in offer["answered"]:
         return
-    name = (msg.get("name") or "").strip()
+    # The app refuses names over 40 characters.
+    name = (msg.get("name") or "")[:40].strip()
     if not name:
         offer["answered"].append(seen)
         log.warning(f"Claim of {court} on {offer['date']} from {msg['from']} has no display name, skipped")
@@ -178,6 +179,8 @@ async def _sub(key: str, sub: dict) -> None:
 
 
 def _start_subs(state: dict) -> None:
+    for key in [k for k, t in _running.items() if t.done()]:
+        del _running[key]
     for key, sub in state["subs"].items():
         if key not in _running or _running[key].done():
             _running[key] = asyncio.create_task(_sub(key, sub))
