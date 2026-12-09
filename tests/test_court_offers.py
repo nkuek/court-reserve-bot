@@ -120,6 +120,30 @@ class CourtOfferTest(unittest.TestCase):
         self.run_async(self.co.check_claims())
         self.reads.assert_not_called()
 
+    def test_take_it_claims_the_only_offered_court(self):
+        self.run_async(self.co.post_offer({**OFFER, "courts": OFFER["courts"][:1]}))
+        self.messages = [
+            msg(5, "bo@lid", "Bo", "I'll take items to the party"),
+            msg(10, "ann@lid", "Ann", "I'll take it!"),
+            msg(20, "di@lid", "Di", "ok I'll TAKE THE COURT"),
+        ]
+        self.take.side_effect = [{"ok": True, "court": {"court": "8A", "bookedBy": "Ann"}}, http_error(409, "Ann already took over Court 8A.")]
+        self.run_async(self.co.check_claims())
+        self.assertEqual([c.args[2:4] for c in self.take.call_args_list], [("8A", "Ann"), ("8A", "Di")])
+        self.assertEqual(self.replies(), ["*Ann* took *Court 8A*.", "Sorry, *Court 8A* is already taken."])
+
+    def test_take_it_asks_which_court_when_several_are_offered(self):
+        self.post()
+        self.messages = [
+            msg(10, "ann@lid", "Ann", "I'll take it"),
+            msg(20, "ann@lid", "Ann", "I'll take the court"),
+            msg(30, "di@lid", "Di", "I'll take it, take 7B"),
+        ]
+        self.take.return_value = {"ok": True, "court": {"court": "7B", "bookedBy": "Di"}}
+        self.run_async(self.co.check_claims())
+        self.assertEqual([c.args[2:4] for c in self.take.call_args_list], [("7B", "Di")])
+        self.assertEqual(self.replies(), ['Which court? Reply "*take 8A*" or "*take 7B*".', "*Di* took *Court 7B*."])
+
     def test_an_app_outage_retries_the_claim_on_the_next_check(self):
         self.post()
         self.messages = [msg(10, "ann@lid", "Ann", "take 8A")]

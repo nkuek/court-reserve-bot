@@ -59,6 +59,10 @@ def _cutoff_ms(offer: dict) -> int:
     return int(datetime.fromisoformat(offer["cutoff"]).replace(tzinfo=LOCAL_TZ).timestamp() * 1000)
 
 
+# Replies that name no court. They claim a court only when one court is on offer.
+GENERIC_PHRASES = ("take it", "take the court")
+
+
 def _claims(text: str, phrase: str) -> bool:
     """Case-insensitive, and only as whole words, so "take 7A" never claims court 7AB."""
     return re.search(rf"(?<![0-9a-z]){re.escape(phrase.lower())}(?![0-9a-z])", text.lower()) is not None
@@ -92,6 +96,18 @@ async def _reply(text: str) -> None:
         await asyncio.to_thread(send_message, text)
     except Exception as e:
         log.warning(f"Could not post the takeover reply \"{text}\": {e}")
+
+
+async def _ask_which_court(state: dict, offers: list[dict], msg: dict) -> None:
+    seen = f"which {msg['from']}"
+    if any(seen in o["answered"] for o in offers):
+        return
+    for o in offers:
+        o["answered"].append(seen)
+    _save_state(state)
+    phrases = [f'"*{c["phrase"]}*"' for o in offers for c in o["courts"]]
+    choices = " or ".join(phrases) if len(phrases) == 2 else ", ".join(phrases[:-1]) + f", or {phrases[-1]}"
+    await _reply(f"Which court? Reply {choices}.")
 
 
 async def _claim(state: dict, offer: dict, court: str, msg: dict) -> None:
@@ -194,18 +210,23 @@ def _start_subs(state: dict) -> None:
 
 
 async def check_claims() -> None:
-    """Reads the group's new messages and claims each court whose phrase a reply contains."""
+    """Reads the group's new messages and claims each court whose phrase a reply contains, or the only offered court for "take it"."""
     async with _lock:
         state = _load_state()
         if state["offers"]:
             messages = await asyncio.to_thread(group_messages, state["cursor"])
             for msg in messages:
-                for offer in state["offers"].values():
-                    if not offer["sentAt"] < msg["at"] < _cutoff_ms(offer):
-                        continue
-                    for c in offer["courts"]:
-                        if _claims(msg.get("text", ""), c["phrase"]):
-                            await _claim(state, offer, c["court"], msg)
+                text = msg.get("text", "")
+                offers = [o for o in state["offers"].values() if o["sentAt"] < msg["at"] < _cutoff_ms(o)]
+                offered = [(o, c) for o in offers for c in o["courts"]]
+                named = [(o, c) for o, c in offered if _claims(text, c["phrase"])]
+                if not named and any(_claims(text, p) for p in GENERIC_PHRASES):
+                    if len(offered) == 1:
+                        named = offered
+                    elif offered:
+                        await _ask_which_court(state, offers, msg)
+                for offer, c in named:
+                    await _claim(state, offer, c["court"], msg)
                 state["cursor"] = msg["at"]
             now = _now_ms()
             for key in [k for k, o in state["offers"].items() if _cutoff_ms(o) <= now]:
