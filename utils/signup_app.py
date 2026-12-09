@@ -52,7 +52,7 @@ def push_members(members: list[dict]) -> int:
 
 
 def outbox() -> dict:
-    """Final lineups and waitlist move-ups that are ready to post, each with its mention IDs."""
+    """Final lineups, waitlist move-ups, and short-court offers that are ready to post."""
     return _request("GET", "/bot/outbox")
 
 
@@ -96,9 +96,26 @@ def players(date: str, court: str = "") -> list[dict]:
     return _request("GET", "/bot/players?" + urllib.parse.urlencode({"date": date, "court": court}))["players"]
 
 
-def hand_off_court(date: str, court: str, name: str) -> None:
-    """Records a new booker for a court whose reservation moved to their account."""
-    _request("POST", "/bot/courts/handoff", {"date": date, "court": court, "name": name})
+def hand_off_court(date: str, court: str, name: str, start: str = "") -> None:
+    """Records a new booker for a court whose reservation moved to their account.
+
+    The start time picks the session when the court is booked for two that day.
+    """
+    _request("POST", "/bot/courts/handoff", {"date": date, "start": start, "court": court, "name": name})
+
+
+def mark_offer_posted(date: str, start: str) -> None:
+    """Opens the session's short courts to takeover, as the group saw them in the offer post."""
+    _request("POST", "/bot/offers/posted", {"date": date, "start": start})
+
+
+def take_over_court(date: str, start: str, court: str, name: str, wa_id: str) -> dict:
+    """Gives an offered court to the member who claimed it. The first claim wins.
+
+    Raises HTTPError 409 when someone took it first or the offer closed, and 404 when the court is gone.
+    The app links the WhatsApp ID to a person when it knows them, and falls back to the name.
+    """
+    return _request("POST", "/bot/courts/takeover", {"date": date, "start": start, "court": court, "name": name, "wa": wa_id})
 
 
 def remove_court(date: str, court: str) -> None:
