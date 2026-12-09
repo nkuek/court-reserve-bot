@@ -4,6 +4,7 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
+  normalizeMessageContent,
   proto,
   useMultiFileAuthState,
 } from "@whiskeysockets/baileys";
@@ -21,12 +22,17 @@ const namesFile = () => new URL("./names.json", import.meta.url).pathname;
 /** Delay before reopening the socket after a non-fatal disconnect. */
 const RECONNECT_MS = 5000;
 
+/** Group text messages kept for GET /messages. The court offer check reads them every few seconds. */
+const MESSAGE_LOG_SIZE = 1000;
+
 export function createClient({ phone, onLinked, log }) {
   const logger = pino({ level: "silent" });
   let sock = null;
   let connected = false;
   let pairingRequested = false;
   const names = new Map();
+  const groupLog = [];
+  let lastAt = 0;
   try {
     for (const [id, name] of Object.entries(JSON.parse(readFileSync(namesFile(), "utf8")))) names.set(id, name);
   } catch {
@@ -36,6 +42,32 @@ export function createClient({ phone, onLinked, log }) {
     if (!id || !name || names.get(id) === name) return;
     names.set(id, name);
     writeFileSync(namesFile(), JSON.stringify(Object.fromEntries(names), null, 2));
+  }
+
+  function logGroupMessage(m) {
+    const jid = m.key.remoteJid;
+    if (!jid?.endsWith("@g.us")) return;
+    // Disappearing-message and edit wrappers hide the text one level down.
+    const content = normalizeMessageContent(m.message);
+    const text = content?.conversation ?? content?.extendedTextMessage?.text;
+    if (!text) return;
+    // The receive time, bumped to stay unique, lets the last message read serve as the next cursor.
+    lastAt = Math.max(Date.now(), lastAt + 1);
+    groupLog.push({
+      at: lastAt,
+      jid,
+      id: m.key.id,
+      from: m.key.participant,
+      fromAlt: m.key.participantAlt ?? null,
+      name: m.pushName || names.get(m.key.participant) || null,
+      text,
+    });
+    if (groupLog.length > MESSAGE_LOG_SIZE) groupLog.shift();
+  }
+
+  /** Text messages others sent a group after `since`, oldest first. */
+  function groupMessages(jid, since) {
+    return groupLog.filter((m) => m.jid === jid && m.at > since).map(({ jid: _, ...m }) => m);
   }
 
   async function start() {
@@ -60,9 +92,12 @@ export function createClient({ phone, onLinked, log }) {
 
     // A group message carries its sender's own display name. Messages may name the sender by
     // a phone-number ID and an anonymous ID, so both get remembered.
-    sock.ev.on("messages.upsert", ({ messages }) => {
+    // Only "notify" messages are new. History sync replays old ones as "append".
+    sock.ev.on("messages.upsert", ({ messages, type }) => {
       for (const m of messages) {
-        if (!m.pushName || m.key.fromMe) continue;
+        if (m.key.fromMe) continue;
+        if (type === "notify") logGroupMessage(m);
+        if (!m.pushName) continue;
         rememberName(m.key.participant, m.pushName);
         rememberName(m.key.participantAlt, m.pushName);
       }
@@ -160,6 +195,7 @@ export function createClient({ phone, onLinked, log }) {
     sendPoll,
     sendText,
     groupMembers,
+    groupMessages,
     isConnected: () => connected,
     me: () => sock?.user?.id ?? null,
   };

@@ -9,6 +9,7 @@
 //   POST /send-poll   {question, options?, selectableCount?, to?} -> {id}
 //   POST /send-message {text, to?, mentions?, pinSeconds?} -> {id, pinned, pinError?}
 //   GET  /group-members [{id, phone, name}] for the configured group
+//   GET  /messages?since=<ms> [{at, id, from, fromAlt, name, text}] sent to the configured group after since
 import http from "node:http";
 import { createClient } from "./client.js";
 
@@ -101,6 +102,12 @@ async function handle(req, res) {
   if (req.method === "GET" && req.url === "/group-members") {
     if (!GROUP_JID) return json(res, 400, { error: "WHATSAPP_GROUP_JID is not set" });
     return json(res, 200, await client.groupMembers(GROUP_JID));
+  }
+
+  const url = new URL(req.url, "http://127.0.0.1");
+  if (req.method === "GET" && url.pathname === "/messages") {
+    if (!GROUP_JID) return json(res, 400, { error: "WHATSAPP_GROUP_JID is not set" });
+    return json(res, 200, client.groupMessages(GROUP_JID, Number(url.searchParams.get("since")) || 0));
   }
 
   if (req.method === "POST" && req.url === "/send-message") {

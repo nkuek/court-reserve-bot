@@ -137,6 +137,16 @@ def group_members() -> list[dict]:
         return json.loads(resp.read().decode())
 
 
+def group_messages(since: int) -> list[dict]:
+    """Text messages members sent the group after `since`, oldest first.
+
+    Each is {at, id, from, fromAlt, name, text}. `at` is the sidecar's receive time in epoch ms,
+    unique per message, so the last one read is the next call's `since`.
+    """
+    with urllib.request.urlopen(f"{_sidecar_url()}/messages?since={int(since)}", timeout=15) as resp:
+        return json.loads(resp.read().decode())
+
+
 def member_label(member: dict) -> str:
     """A WhatsApp name, or the number's last four digits. Full numbers never leave this machine."""
     if member.get("name"):
