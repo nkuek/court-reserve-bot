@@ -112,14 +112,20 @@ async def _claim(state: dict, offer: dict, court: str, msg: dict) -> None:
         if e.code >= 500:
             raise
         error = _error_text(e)
-        offer["answered"].append(seen)
-        _save_state(state)
-        if e.code == 409:
-            log.info(f"{label}: {name}'s claim refused: {error}")
-            await _reply(f"Sorry, Court {court} is already taken." if "already" in error else f"Sorry, Court {court} is closed now.")
+        # A retry after a lost response finds the court already taken under the claimant's own name.
+        taker = re.match(r"(.+) already took over Court ", error)
+        if e.code == 409 and taker and taker[1].lower() == name.lower():
+            log.info(f"{label}: {name}'s earlier claim went through before its response was lost")
+            result = {"court": {"court": court, "bookedBy": taker[1]}}
         else:
-            log.warning(f"{label}: {name}'s claim got {e.code}: {error}")
-        return
+            offer["answered"].append(seen)
+            _save_state(state)
+            if e.code == 409:
+                log.info(f"{label}: {name}'s claim refused: {error}")
+                await _reply(f"Sorry, Court {court} is already taken." if "already" in error else f"Sorry, Court {court} is closed now.")
+            else:
+                log.warning(f"{label}: {name}'s claim got {e.code}: {error}")
+            return
     winner = result["court"]["bookedBy"]
     offer["answered"].append(seen)
     sub = {"date": offer["date"], "start": offer["start"], "court": court, "name": winner, "crName": result.get("crName") or ""}

@@ -131,6 +131,16 @@ class CourtOfferTest(unittest.TestCase):
         self.assertEqual(self.replies(), ["Ann took Court 8A."])
         self.run_jobs.assert_awaited_once_with([{"action": "transfer", "date": DAY, "court": "8A", "to": "Ann"}])
 
+    def test_a_lost_win_retried_into_a_409_naming_the_claimant_still_counts(self):
+        self.post()
+        self.messages = [msg(10, "ann@lid", "Ann", "take 8A")]
+        self.take.side_effect = [TimeoutError("read timed out"), http_error(409, "ann already took over Court 8A.")]
+        with self.assertRaises(TimeoutError):
+            self.run_async(self.co.check_claims())
+        self.run_async(self.co.check_claims())
+        self.assertEqual(self.replies(), ["ann took Court 8A."])
+        self.handoff.assert_called_once_with(DAY, "8A", "ann", START)
+
     def test_a_failed_mark_retries_without_posting_again(self):
         self.mark.side_effect = [OSError("app down"), None]
         with self.assertRaises(OSError):

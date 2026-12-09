@@ -47,7 +47,8 @@ export function createClient({ phone, onLinked, log }) {
   function logGroupMessage(m) {
     const jid = m.key.remoteJid;
     if (!jid?.endsWith("@g.us")) return;
-    // Disappearing-message and edit wrappers hide the text one level down.
+    // Disappearing-message wrappers hide the text one level down. Edits arrive as protocol
+    // messages with no text here, so an edit never claims a court.
     const content = normalizeMessageContent(m.message);
     const text = content?.conversation ?? content?.extendedTextMessage?.text;
     if (!text) return;
