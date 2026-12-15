@@ -4,7 +4,7 @@
 # from `remote.sh deploy`.
 #
 # Usage: scripts/autodeploy.sh [--dry-run]
-#   --dry-run  print the guard decision and the pending commits, change nothing
+#   --dry-run  print the guard decision, the sidecar's node, and the pending commits; change nothing
 
 set -uo pipefail
 

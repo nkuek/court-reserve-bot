@@ -339,7 +339,7 @@ anything it reports as MISSING (`brew install tmux`).
 ./scripts/remote.sh pull            # git pull --ff-only on the remote
 ./scripts/remote.sh restart         # restart the bot's tmux session
 ./scripts/remote.sh deploy          # pull and restart now, if the guards allow
-./scripts/remote.sh deploy --dry-run   # print the guard decision and pending commits
+./scripts/remote.sh deploy --dry-run   # print the guard decision, sidecar node, and pending commits
 ./scripts/remote.sh logs 100        # last 100 log lines
 ./scripts/remote.sh follow          # stream the log
 ./scripts/remote.sh book --time 21:00 --duration 2   # one-off booking run
