@@ -365,7 +365,11 @@ COURTBOT_TMUX=bot
 `scripts/autodeploy.sh`, which fetches the checked-out branch's upstream. When
 there are new commits, it runs `git pull --ff-only` and restarts the bot. It
 also runs `pip install -r requirements.txt` when that file changed, and
-restarts the WhatsApp sidecar when `whatsapp/` changed.
+restarts the WhatsApp sidecar when `whatsapp/` changed. The sidecar runs under
+`COURTBOT_NODE` when that is set. Otherwise it runs under the newest node found
+on PATH, under `~/.nvm`, or in Homebrew. Either way the node must meet the
+`engines` floor in `whatsapp/package.json`. `deploy --dry-run` prints the node
+it would use.
 
 ```bash
 ./scripts/remote.sh autodeploy-install     # safe to re-run
@@ -379,9 +383,12 @@ The job refuses, and retries on the next poll, in three cases:
 - When the checkout has uncommitted changes.
 
 Each refusal, deploy, and failure adds one line to `logs/autodeploy.log` on the
-bot Mac. A pull failure leaves the old bot running. A failed pip or sidecar step after the pull is retried on the next poll. A bot that is not alive 30
-seconds after the restart counts as failed and stays down. Both failures post
-one Discord notice through `DISCORD_WEBHOOK_URL`. There is no rollback.
+bot Mac. A pull failure leaves the old bot running. A failed pip or sidecar step after the pull is retried on the next poll, and
+the bot is not restarted until it passes. The sidecar step fails when no node
+meets the floor, which leaves the old sidecar running, or when the new sidecar
+exits or does not answer `/health` within 30 seconds. A bot that is not alive
+30 seconds after the restart counts as failed and stays down. Each of these
+failures posts one Discord notice through `DISCORD_WEBHOOK_URL`. There is no rollback.
 
 ### Letting the agent drive it
 
