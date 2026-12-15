@@ -45,6 +45,9 @@ exit 0
 FAKE_NODE = """#!/bin/sh
 case "$1" in -v|--version) echo "v%(version)s"; exit 0 ;; esac
 echo "$0" >>"$T/node_runs"
+if [ "$MODE" = hang ]; then
+  exec /bin/sleep 300
+fi
 if [ "$MODE" = serve ]; then
   exec "%(python)s" -m http.server "$WHATSAPP_PORT" --bind 127.0.0.1
 fi
@@ -107,7 +110,9 @@ class AutodeploySidecarTest(unittest.TestCase):
         subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env, check=True, capture_output=True)
 
     def make_repo(self, floor):
-        """A clone one commit behind upstream, where the pending commit changes whatsapp/."""
+        """A clone one commit behind upstream, where the pending commit changes whatsapp/.
+
+        A floor of None writes a package.json with no engines field."""
         upstream = self.t / "up.git"
         self.git("init", "--bare", "-b", "main", str(upstream), cwd=self.t)
         self.git("clone", str(upstream), str(self.repo), cwd=self.t)
@@ -115,7 +120,8 @@ class AutodeploySidecarTest(unittest.TestCase):
         shutil.copy(SCRIPT, self.repo / "scripts" / "autodeploy.sh")
         wa = self.repo / "whatsapp"
         wa.mkdir()
-        (wa / "package.json").write_text(f'{{\n  "engines": {{\n    "node": ">={floor}"\n  }}\n}}\n')
+        engines = f'  "engines": {{\n    "node": ">={floor}"\n  }}\n' if floor else ""
+        (wa / "package.json").write_text(f'{{\n  "private": true,\n{engines}}}\n')
         (wa / "health").write_text('{"connected":true}\n')
         (wa / "server.js").write_text("// v1\n")
         (self.repo / ".gitignore").write_text("logs/\n")
@@ -166,6 +172,25 @@ class AutodeploySidecarTest(unittest.TestCase):
         self.assertIn("sidecar node: REFUSE (no node >=97.12", out)
         self.assertIn("v97.11.9", out)
 
+    def test_dry_run_refuses_without_an_engines_floor(self):
+        self.make_repo(None)
+        self.nvm_node("98.1.0")
+        out = self.run_deploy("--dry-run").stdout
+        self.assertIn("sidecar node: REFUSE (could not read a node >= floor", out)
+
+    def test_courtbot_node_wins_over_a_newer_nvm_node(self):
+        self.make_repo("97.12")
+        self.nvm_node("99.0.0")
+        chosen = self.node("98.1.0", self.t / "chosen")
+        out = self.run_deploy("--dry-run", COURTBOT_NODE=str(chosen)).stdout
+        self.assertIn(f"sidecar node: {chosen} (v98.1.0, needs >=97.12)", out)
+
+    def test_courtbot_node_that_is_not_a_node_is_refused(self):
+        self.make_repo("97.12")
+        self.nvm_node("98.1.0")
+        out = self.run_deploy("--dry-run", COURTBOT_NODE=str(self.t / "missing" / "node")).stdout
+        self.assertIn("is not a working node", out)
+
     def test_old_node_is_refused_and_the_running_sidecar_is_left_alone(self):
         self.make_repo("20.12")
         old = self.node("14.17.0", self.t / "old")
@@ -174,7 +199,7 @@ class AutodeploySidecarTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertTrue(self.sidecar_alive(), "the old sidecar was stopped for a node that cannot run it")
         self.assertEqual(self.node_runs(), [])
-        self.assertIn(f"{old} is v14.17.0, but whatsapp/package.json needs node >=20.12", self.notices())
+        self.assertIn(f"COURTBOT_NODE {old} is v14.17.0, but whatsapp/package.json needs node >=20.12", self.notices())
         self.assertFalse((self.t / "bot_started").exists())
         self.assertTrue((self.repo / "logs" / "autodeploy.pending").exists(), "the deploy should be retried")
 
@@ -186,6 +211,34 @@ class AutodeploySidecarTest(unittest.TestCase):
         self.assertIn("whatsapp sidecar exited right after restart", self.notices())
         self.assertNotIn("deployed", self.deploy_log())
         self.assertFalse((self.t / "bot_started").exists())
+
+    def test_sidecar_that_never_answers_health_posts_a_failure(self):
+        self.make_repo("97.12")
+        self.nvm_node("98.1.0")
+        result = self.run_deploy(MODE="hang")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("whatsapp sidecar did not answer /health within 30s", self.notices())
+        self.assertFalse((self.t / "bot_started").exists())
+
+    def test_old_sidecar_that_keeps_the_port_blocks_the_restart(self):
+        self.make_repo("97.12")
+        self.nvm_node("98.1.0")
+        # Started outside tmux, so killing the session does not stop it.
+        squatter = subprocess.Popen(
+            [sys.executable, "-m", "http.server", str(self.port), "--bind", "127.0.0.1"],
+            cwd=self.repo / "whatsapp", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(squatter.wait)
+        self.addCleanup(squatter.kill)
+        for _ in range(100):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", self.port)) == 0:
+                    break
+            subprocess.run(["/bin/sleep", "0.05"])
+        result = self.run_deploy(MODE="serve")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"an old whatsapp sidecar still answers on port {self.port}", self.notices())
+        self.assertEqual(self.node_runs(), [])
 
     def test_healthy_restart_runs_the_chosen_node_and_deploys(self):
         self.make_repo("97.12")

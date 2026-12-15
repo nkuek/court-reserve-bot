@@ -18,7 +18,7 @@ mkdir -p logs
 SESSION="${COURTBOT_TMUX:-courtbot}"
 WA_SESSION="$SESSION-wa"
 PYTHON="${COURTBOT_PYTHON:-.venv/bin/python}"
-NODE="${COURTBOT_NODE:-node}"
+WA_PORT="${WHATSAPP_PORT:-8765}"
 LOGFILE="logs/bot.out"
 WA_LOGFILE="logs/whatsapp.out"
 DEPLOY_LOG="logs/autodeploy.log"
@@ -49,6 +49,69 @@ load_dotenv(".env")
 from utils.discord import send_discord_notification
 send_discord_notification(sys.argv[1], title="Bot auto-deploy failed", success=False)
 ' "$1" >>"$DEPLOY_LOG" 2>&1 || say "discord notice failed"
+}
+
+# Prints "20.18.1" for a node that reports v20.18.1, and fails for anything else.
+node_version() {
+  local v
+  v="$("$1" -v 2>/dev/null)" || return 1
+  [[ "$v" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+  echo "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+}
+
+# True when dotted version $1 is at least $2. A missing part counts as 0.
+version_at_least() {
+  local -a a b
+  local i
+  IFS=. read -ra a <<<"$1"
+  IFS=. read -ra b <<<"$2"
+  for i in 0 1 2; do
+    ((10#${a[i]:-0} > 10#${b[i]:-0})) && return 0
+    ((10#${a[i]:-0} < 10#${b[i]:-0})) && return 1
+  done
+  return 0
+}
+
+# Sets NODE and NODE_VERSION to the node that runs the sidecar, or NODE_REFUSAL to why none can.
+# COURTBOT_NODE wins when set. Otherwise the newest node on PATH, under nvm, or in Homebrew wins,
+# because launchd's PATH finds an old /usr/local/bin/node first on the bot Mac and nothing there
+# sets COURTBOT_NODE. Either way the node must meet the engines floor in whatsapp/package.json:
+# Baileys crashes at import on an older one.
+pick_node() {
+  NODE="" NODE_VERSION="" NODE_REFUSAL=""
+  NODE_FLOOR="$(sed -nE 's/^[[:space:]]*"node":[[:space:]]*">=([0-9.]+)".*/\1/p' whatsapp/package.json 2>/dev/null | head -n 1)"
+  if [ -z "$NODE_FLOOR" ]; then
+    NODE_REFUSAL="could not read a node >= floor from the engines field of whatsapp/package.json"
+    return
+  fi
+  local c path v found="" seen=" "
+  if [ -n "${COURTBOT_NODE:-}" ]; then
+    if ! path="$(command -v "$COURTBOT_NODE" 2>/dev/null)" || ! v="$(node_version "$path")"; then
+      NODE_REFUSAL="COURTBOT_NODE=$COURTBOT_NODE is not a working node"
+    elif ! version_at_least "$v" "$NODE_FLOOR"; then
+      NODE_REFUSAL="COURTBOT_NODE $path is v$v, but whatsapp/package.json needs node >=$NODE_FLOOR"
+    else
+      NODE="$path" NODE_VERSION="$v"
+    fi
+    return
+  fi
+  for c in node "$HOME"/.nvm/versions/node/*/bin/node /opt/homebrew/bin/node /usr/local/bin/node; do
+    path="$(command -v "$c" 2>/dev/null)" || continue
+    case "$seen" in *" $path "*) continue ;; esac
+    seen="$seen$path "
+    v="$(node_version "$path")" || continue
+    found="$found, $path v$v"
+    version_at_least "$v" "$NODE_FLOOR" || continue
+    if [ -z "$NODE" ] || version_at_least "$v" "$NODE_VERSION"; then
+      NODE="$path" NODE_VERSION="$v"
+    fi
+  done
+  [ -n "$NODE" ] \
+    || NODE_REFUSAL="no node >=$NODE_FLOOR for the whatsapp sidecar (found: ${found#, }); install one or set COURTBOT_NODE"
+}
+
+wa_health() {
+  curl -fsS -m 2 "http://127.0.0.1:$WA_PORT/health" 2>/dev/null
 }
 
 # A failure that repeats on every poll posts one notice. The marker holds the
@@ -121,6 +184,12 @@ target="$(git rev-parse '@{u}')"
 if [ "$dry_run" = 1 ]; then
   echo "branch $(git rev-parse --abbrev-ref HEAD) -> $upstream"
   if [ -n "$refusal" ]; then echo "guard: REFUSE ($refusal)"; else echo "guard: ok"; fi
+  pick_node
+  if [ -n "$NODE_REFUSAL" ]; then
+    echo "sidecar node: REFUSE ($NODE_REFUSAL)"
+  else
+    echo "sidecar node: $NODE (v$NODE_VERSION, needs >=$NODE_FLOOR)"
+  fi
   if [ "$head" = "$target" ]; then
     echo "pending: none"
   else
@@ -156,10 +225,28 @@ if echo "$changed" | grep -qx 'requirements.txt'; then
 fi
 
 if echo "$changed" | grep -q '^whatsapp/'; then
+  # Pick the node before stopping the old sidecar, so a refusal leaves it running.
+  pick_node
+  [ -z "$NODE_REFUSAL" ] || fail "whatsapp sidecar not restarted at ${target:0:7}: $NODE_REFUSAL"
   tmux kill-session -t "=$WA_SESSION" 2>/dev/null || true
+  # The old process can hold the port for a moment, and a check now would read its answer.
+  for _ in {1..10}; do wa_health >/dev/null || break; sleep 1; done
+  ! wa_health >/dev/null \
+    || fail "an old whatsapp sidecar still answers on port $WA_PORT after its tmux session was killed"
   tmux new-session -d -s "$WA_SESSION" \
-    "cd $REPO/whatsapp && $NODE server.js 2>&1 | tee -a ../$WA_LOGFILE" \
+    "cd $REPO/whatsapp && '$NODE' server.js 2>&1 | tee -a ../$WA_LOGFILE" \
     || fail "whatsapp sidecar restart failed after pulling ${target:0:7}"
+  # The session ends when node exits. A sidecar that is up answers /health within a few seconds.
+  wa_up=""
+  for _ in {1..30}; do
+    tmux has-session -t "=$WA_SESSION" 2>/dev/null \
+      || fail "whatsapp sidecar exited right after restart at ${target:0:7} under node v$NODE_VERSION; see $WA_LOGFILE"
+    wa_up="$(wa_health)" && break
+    sleep 1
+  done
+  [ -n "$wa_up" ] \
+    || fail "whatsapp sidecar did not answer /health within 30s of restart at ${target:0:7}; see $WA_LOGFILE"
+  say "whatsapp sidecar restarted with $NODE (v$NODE_VERSION): $wa_up"
 fi
 
 # The restart is not retried: a bot that fails to come up stays down.
