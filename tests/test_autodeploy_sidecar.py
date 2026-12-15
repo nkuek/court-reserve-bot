@@ -124,7 +124,7 @@ class AutodeploySidecarTest(unittest.TestCase):
         (wa / "package.json").write_text(f'{{\n  "private": true,\n{engines}}}\n')
         (wa / "health").write_text('{"connected":true}\n')
         (wa / "server.js").write_text("// v1\n")
-        (self.repo / ".gitignore").write_text("logs/\n")
+        (self.repo / ".gitignore").write_text("logs/\n.env\n")
         self.git("add", "-A")
         self.git("commit", "-m", "base")
         self.git("push", "-u", "origin", "main")
@@ -144,6 +144,14 @@ class AutodeploySidecarTest(unittest.TestCase):
             ["bash", str(self.repo / "scripts" / "autodeploy.sh"), *args],
             env={**self.env, **env}, capture_output=True, text=True, timeout=60,
         )
+
+    def wait_for_port(self, port):
+        for _ in range(100):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    return
+            subprocess.run(["/bin/sleep", "0.05"])
+        self.fail(f"nothing listened on {port}")
 
     def notices(self):
         path = self.t / "notices"
@@ -230,15 +238,31 @@ class AutodeploySidecarTest(unittest.TestCase):
         )
         self.addCleanup(squatter.wait)
         self.addCleanup(squatter.kill)
-        for _ in range(100):
-            with socket.socket() as s:
-                if s.connect_ex(("127.0.0.1", self.port)) == 0:
-                    break
-            subprocess.run(["/bin/sleep", "0.05"])
+        self.wait_for_port(self.port)
         result = self.run_deploy(MODE="serve")
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"an old whatsapp sidecar still answers on port {self.port}", self.notices())
         self.assertEqual(self.node_runs(), [])
+
+    def test_port_comes_from_dotenv_when_the_environment_has_none(self):
+        self.make_repo("97.12")
+        self.nvm_node("98.1.0")
+        dotenv_port = free_port()
+        (self.repo / ".env").write_text(f'WHATSAPP_GROUP_JID=x@g.us\nWHATSAPP_PORT="{dotenv_port}"\n')
+        squatter = subprocess.Popen(
+            [sys.executable, "-m", "http.server", str(dotenv_port), "--bind", "127.0.0.1"],
+            cwd=self.repo / "whatsapp", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(squatter.wait)
+        self.addCleanup(squatter.kill)
+        self.wait_for_port(dotenv_port)
+        env = {k: v for k, v in self.env.items() if k != "WHATSAPP_PORT"}
+        result = subprocess.run(
+            ["bash", str(self.repo / "scripts" / "autodeploy.sh")],
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"still answers on port {dotenv_port}", self.notices())
 
     def test_healthy_restart_runs_the_chosen_node_and_deploys(self):
         self.make_repo("97.12")

@@ -18,7 +18,9 @@ mkdir -p logs
 SESSION="${COURTBOT_TMUX:-courtbot}"
 WA_SESSION="$SESSION-wa"
 PYTHON="${COURTBOT_PYTHON:-.venv/bin/python}"
-WA_PORT="${WHATSAPP_PORT:-8765}"
+# server.js reads the port from the environment first, then from .env, then 8765. Match it.
+WA_PORT="${WHATSAPP_PORT:-$(sed -nE 's/^WHATSAPP_PORT=["'"'"']?([0-9]+).*/\1/p' .env 2>/dev/null | tail -n 1)}"
+WA_PORT="${WA_PORT:-8765}"
 LOGFILE="logs/bot.out"
 WA_LOGFILE="logs/whatsapp.out"
 DEPLOY_LOG="logs/autodeploy.log"
