@@ -2,6 +2,7 @@
 
 import asyncio
 import concurrent.futures
+import inspect
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from constants import MAX_DAYS_AHEAD, VALID_DURATIONS, now_eastern
 from utils import prompt_store, task_registry
+from utils.api import schedules as sched_map
 from utils.api.errors import STATUS, ApiError
 from utils.roster_loop import QUIET_END, QUIET_START
 
@@ -80,6 +82,12 @@ def _date_in_window(value, max_ahead: int) -> tuple[date_cls, date_cls]:
     return day, today
 
 
+async def _call(fn, *args, **kwargs):
+    """Run a bot function on the bot's loop, awaiting it when it is a coroutine."""
+    out = fn(*args, **kwargs)
+    return await out if inspect.isawaitable(out) else out
+
+
 async def check_slots(cmd: list[str]) -> dict:
     """Run check_slots.py and return its JSON block. Raises ApiError on a timeout or a failed run."""
     env = os.environ.copy()
@@ -128,6 +136,7 @@ class BotBackend:
         courts: list[tuple[str, str]],
         sort_key,
         validate_time,
+        schedules: sched_map.ScheduleOps | None = None,
     ):
         self.loop, self.discord_id = loop, discord_id
         self.get_credentials = get_credentials
@@ -137,6 +146,7 @@ class BotBackend:
         self.courts = courts
         self.sort_key = sort_key
         self.validate_time = validate_time
+        self.sched = schedules
         self._cache: dict[str, tuple[float, dict]] = {}
         self._inflight: dict[str, concurrent.futures.Future] = {}
         self._cache_lock = threading.Lock()
@@ -215,16 +225,21 @@ class BotBackend:
                 by_time.setdefault(hhmm, []).append(short_court(court))
         return [{"time": t, "courts": by_time[t]} for t in sorted(by_time)]
 
-    # POST /book and POST /openplay
-
-    def book(self, body: dict) -> dict:
-        day, today = _date_in_window(body.get("date"), MAX_DAYS_AHEAD)
+    def _time(self, body: dict) -> str:
         hhmm = body.get("time")
         if not isinstance(hhmm, str) or not self.validate_time(hhmm):
             raise ApiError("bad_request", "time must be a string in HH:MM form, such as 21:00.")
+        return hhmm
+
+    @staticmethod
+    def _duration(body: dict) -> float:
         duration = body.get("duration")
         if isinstance(duration, bool) or not isinstance(duration, (int, float)) or float(duration) not in VALID_DURATIONS:
             raise ApiError("bad_request", f"duration must be one of {', '.join(f'{d:g}' for d in VALID_DURATIONS)}.")
+        return float(duration)
+
+    def _court_names(self, body: dict) -> list[str]:
+        """The body's courts as short names, in its order. Absent means any court."""
         courts = body.get("courts")
         if courts is None:
             courts = []
@@ -237,17 +252,28 @@ class BotBackend:
             if name is None:
                 raise ApiError("bad_request", f"courts holds {c!r}, which is not a court. Use one of {', '.join(known.values())}.")
             names.append(name)
-        flags = {}
-        for field, default in (("private", False), ("wait", True)):
-            value = body.get(field, default)
-            if not isinstance(value, bool):
-                raise ApiError("bad_request", f"{field} must be true or false.")
-            flags[field] = value
+        return names
+
+    @staticmethod
+    def _flag(body: dict, field: str, default: bool) -> bool:
+        value = body.get(field, default)
+        if not isinstance(value, bool):
+            raise ApiError("bad_request", f"{field} must be true or false.")
+        return value
+
+    # POST /book and POST /openplay
+
+    def book(self, body: dict) -> dict:
+        day, today = _date_in_window(body.get("date"), MAX_DAYS_AHEAD)
+        hhmm = self._time(body)
+        duration = self._duration(body)
+        names = self._court_names(body)
+        flags = {field: self._flag(body, field, default) for field, default in (("private", False), ("wait", True))}
         self._refuse_in_quiet_window()
         email, password = self._credentials()
         court_arg = ",".join(names) if names else "any"
         cmd, court_display = self.build_book_command(
-            email, password, hhmm, float(duration), script_date(day, today), court_arg,
+            email, password, hhmm, duration, script_date(day, today), court_arg,
             private=flags["private"], no_wait=not flags["wait"],
         )
         summary = f"Court Booking: {day.isoformat()} @ {hhmm} (Court: {court_display})"
@@ -303,3 +329,113 @@ class BotBackend:
             if code == "internal":
                 log.error(f"API: prompt_store raised an unknown code {e.code!r}: {e.message}")
             raise ApiError(code, e.message, e.retry_at)
+
+    # GET /schedules, POST /schedules, POST /schedules/{id}/{action}, and DELETE /schedules/{id}
+
+    def _to_api(self, row: dict) -> dict:
+        return sched_map.to_api(row, now_eastern(), self.sched.is_running(row["id"]), self.courts, self.sched.openplay_books)
+
+    def _own_row(self, schedule_id: str) -> tuple[int, dict]:
+        """The API user's stored row for the id. 404 for an unknown id and for another user's schedule alike."""
+        sid = int(schedule_id) if schedule_id.isdigit() else None
+        row = next((r for r in self.sched.list_rows(self.discord_id) if r["id"] == sid), None)
+        if row is None:
+            raise ApiError("not_found", f"No schedule {schedule_id}.")
+        return sid, row
+
+    def schedules(self, query: dict) -> list[dict]:
+        return [self._to_api(row) for row in self.sched.list_rows(self.discord_id)]
+
+    def create_schedule(self, body: dict) -> dict:
+        kind = body.get("kind")
+        if kind == "book":
+            fields = self._weekly_book(body)
+        elif kind == "once":
+            fields = self._once(body)
+        elif kind == "openplay":
+            fields = self._weekly_openplay(body)
+        else:
+            raise ApiError("bad_request", "kind must be book, once, or openplay.")
+        sched = self._hop(_call(self.sched.create, discord_id=self.discord_id, **fields))
+        log.info(f"API created {kind} schedule #{sched['id']}: runs day {fields['day_of_week']} at {fields['hour']:02d}:{fields['minute']:02d}, run_at={fields.get('run_at')}, params={fields.get('params')}")
+        return self._to_api(self._own_row(str(sched["id"]))[1])
+
+    def _play_clock(self, hhmm: str) -> tuple[int, int, str]:
+        hour, minute = (int(p) for p in hhmm.split(":"))
+        try:
+            run_hour, run_minute = sched_map.run_clock(hour, minute)
+        except ValueError:
+            raise ApiError("bad_request", f"time must be 00:{sched_map.RUN_LEAD.seconds // 60:02d} or later, because the run starts {sched_map.RUN_LEAD.seconds // 60} minutes before it.")
+        return run_hour, run_minute, f"{hour:02d}:{minute:02d}"
+
+    def _book_params(self, body: dict, booking_time: str) -> dict:
+        return {
+            "booking_time": booking_time,
+            "duration": self._duration(body),
+            "court": sched_map.court_param(self._court_names(body), self.courts),
+            "private": self._flag(body, "private", False),
+        }
+
+    def _weekly_book(self, body: dict) -> dict:
+        day = body.get("day")
+        if day not in sched_map.WEEKDAYS:
+            raise ApiError("bad_request", "day must be a lowercase weekday, such as monday.")
+        run_hour, run_minute, booking_time = self._play_clock(self._time(body))
+        return {
+            "task_type": "book",
+            "day_of_week": sched_map.book_run_day(sched_map.WEEKDAYS.index(day)),
+            "hour": run_hour,
+            "minute": run_minute,
+            "params": self._book_params(body, booking_time),
+        }
+
+    def _once(self, body: dict) -> dict:
+        play_date = _parse_date(body.get("date"))
+        _, _, booking_time = self._play_clock(self._time(body))
+        params = self._book_params(body, booking_time)
+        run_at = sched_map.once_run_at(play_date, *(int(p) for p in booking_time.split(":")))
+        now = now_eastern().replace(tzinfo=None)
+        if run_at <= now:
+            raise ApiError("bad_request", f"That booking would run at {run_at:%Y-%m-%d %H:%M}, which has passed. Use POST /book for a date inside the booking window.")
+        return {
+            "task_type": "book",
+            "day_of_week": run_at.weekday(),
+            "hour": run_at.hour,
+            "minute": run_at.minute,
+            "params": params,
+            "run_at": run_at.isoformat(),
+            "one_time": True,
+        }
+
+    def _weekly_openplay(self, body: dict) -> dict:
+        run_days = {play: run for run, play in self.sched.openplay_books.items()}
+        day = body.get("day")
+        if day not in sched_map.WEEKDAYS or sched_map.WEEKDAYS.index(day) not in run_days:
+            raise ApiError("bad_request", f"day must be one of {', '.join(sched_map.WEEKDAYS[d] for d in sorted(run_days))}.")
+        hour, minute = (int(p) for p in self._time(body).split(":"))
+        return {"task_type": "openplay", "day_of_week": run_days[sched_map.WEEKDAYS.index(day)], "hour": hour, "minute": minute}
+
+    def schedule_action(self, schedule_id: str, action: str, body: dict) -> dict:
+        sid, row = self._own_row(schedule_id)
+        if action == "cancel" and row.get("one_time"):
+            # A one-time run has no next week to skip to, so cancel ends it.
+            result = self._hop(_call(self.sched.remove, self.discord_id, sid))
+            log.info(f"API cancel of one-time schedule #{sid}: {'deleted' if result else 'already gone'}")
+            if result is None:
+                raise ApiError("not_found", f"No schedule {schedule_id}.")
+            return {"ok": True}
+        op = {"pause": self.sched.pause, "resume": self.sched.resume, "skip": self.sched.skip, "cancel": self.sched.cancel}[action]
+        result = self._hop(_call(op, self.discord_id, sid))
+        if result is None:
+            log.warning(f"API {action} of schedule #{sid}: the schedule was gone by the time the bot acted")
+            raise ApiError("not_found", f"No schedule {schedule_id}.")
+        log.info(f"API {action} of schedule #{sid} done")
+        return self._to_api(result)
+
+    def delete_schedule(self, schedule_id: str) -> dict:
+        sid, _ = self._own_row(schedule_id)
+        if self._hop(_call(self.sched.remove, self.discord_id, sid)) is None:
+            log.warning(f"API delete of schedule #{sid}: the schedule was gone by the time the bot acted")
+            raise ApiError("not_found", f"No schedule {schedule_id}.")
+        log.info(f"API deleted schedule #{sid}")
+        return {"ok": True}

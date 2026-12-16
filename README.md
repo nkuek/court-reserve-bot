@@ -215,12 +215,38 @@ Every request needs `Authorization: Bearer $COURTBOT_API_TOKEN`, or it gets a
 | `POST /tasks/{id}/cancel` | Stops a running task and returns it |
 | `GET /prompts` | Unanswered booker prompts. `?all=1` adds answered ones |
 | `POST /prompts/{id}` | `{action, player?}`. Answers a booker prompt and returns its new state |
+| `GET /schedules` | The API user's schedules, in play terms, with `run_day`, `run_time`, `books_for`, `next_run`, `paused`, `skip_next`, and `running` |
+| `POST /schedules` | `{kind, ...}`. Creates a schedule, starts its timer, and returns it. See below for each kind's fields |
+| `POST /schedules/{id}/pause` | Pauses a schedule. `next_run` reads null until it is resumed |
+| `POST /schedules/{id}/resume` | Resumes a paused schedule |
+| `POST /schedules/{id}/skip` | Skips the next run once |
+| `POST /schedules/{id}/cancel` | Stops a run in flight and marks today as run. A `once` schedule is deleted instead, and the reply is `{ok: true}` |
+| `DELETE /schedules/{id}` | Stops a run in flight and deletes the schedule. Returns `{ok: true}` |
+
+A schedule's `day`, `date`, and `time` say when the game is played, not when
+the bot runs. A booking run books the date 6 days ahead (`MAX_DAYS_AHEAD`), so
+the bot runs 6 days before the game, 5 minutes before the slot. A `book` for
+`{day: "monday", time: "20:00"}` runs every Tuesday at 19:55. The API takes no
+run time, and a `time` before 00:05 is refused, because its run would fall on
+the day before. A schedule made with Discord's `/schedule book` keeps the run
+time it was given, and reads back with that `run_time`.
+
+- `book`, weekly: `{day, time, duration, courts?, private?}`. `day` is a
+  lowercase weekday. `courts` is a priority list of short names, empty or absent
+  for any court.
+- `once`: `{date, time, duration, courts?, private?}`. The run is 6 days before
+  `date`, and a run moment that has passed is a 400: use `POST /book` for a date
+  inside the booking window. The bot deletes a `once` after it runs.
+- `openplay`, weekly: `{day, time}`. `day` is `tuesday` or `thursday`, and
+  `time` is when the registration run starts: on Thursday for a Tuesday game,
+  and on Saturday for a Thursday game.
 
 From 19:40 to 20:15 Eastern, scheduled bookings race for courts, and the bot
 refuses every call that would log in to CourtReserve: `/availability`, `/book`,
 `/openplay`, and the prompt actions `confirm_cancel` and `handoff`. Those get
 a 409 `quiet_window` with `retry_at`. A cached availability answer is still
-served. Task and prompt listing work at all times.
+served. Task, schedule, and prompt listing work at all times, and so do the
+schedule changes.
 
 Each finished booking or open play run sends one `booking_ok` or
 `booking_failed` [alert](#clawd-office-alerts) to Clawd Office.

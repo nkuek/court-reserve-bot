@@ -29,6 +29,10 @@ ROUTES = [
     ("POST", re.compile(r"/tasks/([^/]+)/cancel"), "cancel_task"),
     ("GET", re.compile(r"/prompts"), "prompts"),
     ("POST", re.compile(r"/prompts/([^/]+)"), "prompt_action"),
+    ("GET", re.compile(r"/schedules"), "schedules"),
+    ("POST", re.compile(r"/schedules"), "create_schedule"),
+    ("POST", re.compile(r"/schedules/([^/]+)/(pause|resume|skip|cancel)"), "schedule_action"),
+    ("DELETE", re.compile(r"/schedules/([^/]+)"), "delete_schedule"),
 ]
 
 

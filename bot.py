@@ -35,6 +35,7 @@ from utils import task_registry
 from utils.alerts import send_alert
 from utils.api import start_from_env as start_api_from_env
 from utils.api.backend import BotBackend, masked
+from utils.api.schedules import ScheduleOps
 from utils.poll_dispatcher import start_poll_dispatcher
 from utils.booker_prompt import CancelCourtButton, HandoffSelect, LeaveButton, PlayingButton, ask_booker
 from utils.user_store import (
@@ -1680,7 +1681,7 @@ def build_book_command(
     private: bool = False,
     no_wait: bool = False,
 ) -> tuple[list[str], str]:
-    """The court_booking.py command that the /book slash command and the HTTP API both run, and its court label."""
+    """The court_booking.py command that the /book slash command, scheduled runs, and the HTTP API run, and its court label."""
     cmd = [
         get_python_path(),
         str(get_script_dir() / "court_booking.py"),
@@ -2105,12 +2106,16 @@ def _booking_day_choices() -> list[app_commands.Choice]:
     return choices
 
 
+# Open play run weekday -> the weekday it registers for. /schedule openplay offers these, and the HTTP API maps through them.
+OPENPLAY_BOOKS = {3: 1, 5: 3}
+
+
 def _openplay_day_choices() -> list[app_commands.Choice]:
     """Open play day choices with helper text (run day -> registration day)."""
-    # Existing mapping: Thursday run → books Tuesday; Saturday run → books Thursday
+    # A Thursday run books Tuesday, a Saturday run books Thursday.
     return [
-        app_commands.Choice(name="Thursday (books Tuesday)", value=3),
-        app_commands.Choice(name="Saturday (books Thursday)", value=5),
+        app_commands.Choice(name=f"{DAY_NAMES[run]} (books {DAY_NAMES[play]})", value=run)
+        for run, play in OPENPLAY_BOOKS.items()
     ]
 
 # Command group for schedule commands
@@ -2152,14 +2157,13 @@ async def schedule_openplay(
         )
         return
 
-    # Save schedule
-    schedule_id = save_schedule(
+    schedule_id = create_schedule(
         discord_id=interaction.user.id,
         task_type="openplay",
         day_of_week=day,
         hour=hour,
         minute=minute,
-    )
+    )["id"]
 
     day_name = DAY_NAMES[day]
     time_12h = f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
@@ -2176,21 +2180,6 @@ async def schedule_openplay(
 
     await interaction.response.send_message(embed=embed, ephemeral=True)
     log.info(f"User {interaction.user.id} created schedule #{schedule_id}: openplay on {day_name} at {time}")
-
-    # Immediately schedule the task (don't wait for 5-minute check)
-    sched = {
-        "id": schedule_id,
-        "discord_id": interaction.user.id,
-        "task_type": "openplay",
-        "day_of_week": day,
-        "hour": hour,
-        "minute": minute,
-        "last_run": None,
-        "params": None,
-    }
-    if schedule_id not in _scheduled_tasks:
-        task = asyncio.create_task(schedule_next_run(sched))
-        _scheduled_tasks[schedule_id] = task
 
 
 @schedule_group.command(name="book", description="Schedule recurring court booking")
@@ -2259,15 +2248,14 @@ async def schedule_book(
         "private": private,
     }
 
-    # Save schedule
-    schedule_id = save_schedule(
+    schedule_id = create_schedule(
         discord_id=interaction.user.id,
         task_type="book",
         day_of_week=day,
         hour=hour,
         minute=minute,
         params=params,
-    )
+    )["id"]
 
     day_name = DAY_NAMES[day]
     run_time_12h = f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
@@ -2292,21 +2280,6 @@ async def schedule_book(
 
     await interaction.response.send_message(embed=embed, ephemeral=True)
     log.info(f"User {interaction.user.id} created schedule #{schedule_id}: book on {day_name} at {run_time} for {booking_time}, private={private}")
-
-    # Immediately schedule the task (don't wait for 5-minute check)
-    sched = {
-        "id": schedule_id,
-        "discord_id": interaction.user.id,
-        "task_type": "book",
-        "day_of_week": day,
-        "hour": hour,
-        "minute": minute,
-        "last_run": None,
-        "params": params,
-    }
-    if schedule_id not in _scheduled_tasks:
-        task = asyncio.create_task(schedule_next_run(sched))
-        _scheduled_tasks[schedule_id] = task
 
 
 @schedule_group.command(name="once", description="Schedule a one-time court booking")
@@ -2416,7 +2389,7 @@ async def schedule_once(
         "private": private,
     }
 
-    schedule_id = save_schedule(
+    schedule_id = create_schedule(
         discord_id=interaction.user.id,
         task_type="book",
         day_of_week=run_dt.weekday(),
@@ -2425,7 +2398,7 @@ async def schedule_once(
         params=params,
         run_at=run_dt.isoformat(),
         one_time=True,
-    )
+    )["id"]
 
     when_display = run_dt.strftime("%a %m/%d @ %I:%M %p")
     embed = discord.Embed(
@@ -2446,23 +2419,6 @@ async def schedule_once(
 
     await interaction.response.send_message(embed=embed, ephemeral=True)
     log.info(f"User {interaction.user.id} created one-time booking schedule #{schedule_id}: run at {when_display}, booking {booking_time}, private={private}")
-
-    # Immediately schedule the task
-    sched = {
-        "id": schedule_id,
-        "discord_id": interaction.user.id,
-        "task_type": "book",
-        "day_of_week": run_dt.weekday(),
-        "hour": run_dt.hour,
-        "minute": run_dt.minute,
-        "last_run": None,
-        "params": params,
-        "run_at": run_dt.isoformat(),
-        "one_time": True,
-    }
-    if schedule_id not in _scheduled_tasks:
-        task_handle = asyncio.create_task(schedule_next_run(sched))
-        _scheduled_tasks[schedule_id] = task_handle
 
 
 async def schedule_autocomplete(
@@ -2576,7 +2532,8 @@ class ScheduleManageView(discord.ui.View):
             return
 
         new_state = not sched["enabled"]
-        if set_schedule_enabled(self.user_id, self.selected_id, new_state):
+        toggle = resume_schedule if new_state else pause_schedule
+        if toggle(self.user_id, self.selected_id):
             sched["enabled"] = new_state
 
             if new_state:
@@ -2599,7 +2556,7 @@ class ScheduleManageView(discord.ui.View):
             await interaction.response.defer()
             return
 
-        if set_schedule_skip_next(self.user_id, self.selected_id, True):
+        if skip_schedule(self.user_id, self.selected_id):
             sched = self.schedules.get(self.selected_id)
             day_name = DAY_NAMES.get(sched["day_of_week"], "Unknown") if sched else "Unknown"
             await interaction.response.send_message(
@@ -2616,27 +2573,9 @@ class ScheduleManageView(discord.ui.View):
             return
 
         schedule_id = self.selected_id
+        cancelled_process = schedule_id in _running_scheduled
 
-        # Cancel running process if any
-        cancelled_process = False
-        if schedule_id in _running_scheduled:
-            process, task_name = _running_scheduled[schedule_id]
-            process.terminate()
-            try:
-                await asyncio.wait_for(process.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
-                process.kill()
-                await process.wait()
-            del _running_scheduled[schedule_id]
-            cancelled_process = True
-
-        # Cancel pending scheduled task
-        if schedule_id in _scheduled_tasks:
-            _scheduled_tasks[schedule_id].cancel()
-            del _scheduled_tasks[schedule_id]
-
-        # Delete from database
-        if delete_schedule(self.user_id, schedule_id):
+        if await remove_schedule(self.user_id, schedule_id):
             # Remove from local list and update dropdown
             del self.schedules[schedule_id]
 
@@ -2764,34 +2703,14 @@ async def schedule_remove(
 ):
     """Remove a scheduled task."""
     user_id = interaction.user.id
+    cancelled_process = schedule_id in _running_scheduled
 
-    # Cancel running process if any
-    cancelled_process = False
-    if schedule_id in _running_scheduled:
-        process, task_name = _running_scheduled[schedule_id]
-        process.terminate()
-        try:
-            await asyncio.wait_for(process.wait(), timeout=5.0)
-        except asyncio.TimeoutError:
-            process.kill()
-            await process.wait()
-        del _running_scheduled[schedule_id]
-        cancelled_process = True
-        log.info(f"Cancelled running process for schedule #{schedule_id}")
-
-    # Cancel pending scheduled task
-    if schedule_id in _scheduled_tasks:
-        _scheduled_tasks[schedule_id].cancel()
-        del _scheduled_tasks[schedule_id]
-
-    # Delete from database
-    if delete_schedule(user_id, schedule_id):
+    if await remove_schedule(user_id, schedule_id):
         if cancelled_process:
             msg = f"✅ Schedule **#{schedule_id}** has been removed.\n🛑 The running task was also cancelled."
         else:
             msg = f"✅ Schedule **#{schedule_id}** has been removed."
         await interaction.response.send_message(msg, ephemeral=True)
-        log.info(f"User {user_id} removed schedule #{schedule_id}")
     else:
         await interaction.response.send_message(
             f"❌ Schedule #{schedule_id} not found or doesn't belong to you.",
@@ -2809,13 +2728,12 @@ async def schedule_pause(
     schedule_id: int,
 ):
     """Pause a scheduled task."""
-    if set_schedule_enabled(interaction.user.id, schedule_id, False):
+    if pause_schedule(interaction.user.id, schedule_id):
         await interaction.response.send_message(
             f"⏸️ Schedule **#{schedule_id}** has been paused.\n"
             f"Use `/schedule resume` to re-enable it.",
             ephemeral=True,
         )
-        log.info(f"User {interaction.user.id} paused schedule #{schedule_id}")
     else:
         await interaction.response.send_message(
             f"❌ Schedule #{schedule_id} not found or doesn't belong to you.",
@@ -2833,12 +2751,11 @@ async def schedule_resume(
     schedule_id: int,
 ):
     """Resume a paused scheduled task."""
-    if set_schedule_enabled(interaction.user.id, schedule_id, True):
+    if resume_schedule(interaction.user.id, schedule_id):
         await interaction.response.send_message(
             f"▶️ Schedule **#{schedule_id}** has been resumed and will run at its next scheduled time.",
             ephemeral=True,
         )
-        log.info(f"User {interaction.user.id} resumed schedule #{schedule_id}")
     else:
         await interaction.response.send_message(
             f"❌ Schedule #{schedule_id} not found or doesn't belong to you.",
@@ -2858,26 +2775,21 @@ async def schedule_skip(
     """Skip the next scheduled run without cancelling the schedule."""
     user_id = interaction.user.id
 
-    # Verify the schedule belongs to the user
-    schedules = get_user_schedules(user_id)
-    sched = next((s for s in schedules if s["id"] == schedule_id), None)
-
-    if not sched:
+    if not _user_schedule(user_id, schedule_id):
         await interaction.response.send_message(
             f"❌ Schedule #{schedule_id} not found or doesn't belong to you.",
             ephemeral=True,
         )
         return
 
-    # Set skip_next flag
-    if set_schedule_skip_next(user_id, schedule_id, True):
+    sched = skip_schedule(user_id, schedule_id)
+    if sched:
         day_name = DAY_NAMES.get(sched["day_of_week"], "Unknown")
         await interaction.response.send_message(
             f"⏭️ Schedule **#{schedule_id}** will skip its next run.\n"
             f"The {sched['task_type']} on {day_name} will be skipped once, then resume normally.",
             ephemeral=True,
         )
-        log.info(f"User {user_id} set skip_next for schedule #{schedule_id}")
     else:
         await interaction.response.send_message(
             f"❌ Failed to update schedule #{schedule_id}.",
@@ -2896,57 +2808,16 @@ async def schedule_cancel(
 ):
     """Cancel a running scheduled task and skip this week's run."""
     user_id = interaction.user.id
+    # Read before the call, which drops the entry when it stops the run.
+    cancelled_process = schedule_id in _running_scheduled
 
-    # Verify the schedule belongs to the user
-    schedules = get_user_schedules(user_id)
-    sched = next((s for s in schedules if s["id"] == schedule_id), None)
-
+    sched = await cancel_schedule(user_id, schedule_id)
     if not sched:
         await interaction.response.send_message(
             f"❌ Schedule #{schedule_id} not found or doesn't belong to you.",
             ephemeral=True,
         )
         return
-
-    cancelled_process = False
-    cancelled_pending = False
-
-    # Check if this schedule has a running process
-    if schedule_id in _running_scheduled:
-        process, task_name = _running_scheduled[schedule_id]
-        process.terminate()
-        try:
-            await asyncio.wait_for(process.wait(), timeout=5.0)
-        except asyncio.TimeoutError:
-            process.kill()
-            await process.wait()
-        del _running_scheduled[schedule_id]
-        cancelled_process = True
-        log.info(f"User {user_id} cancelled running process for schedule #{schedule_id}")
-
-    # Also cancel the pending scheduled task (so it doesn't run again soon)
-    if schedule_id in _scheduled_tasks:
-        _scheduled_tasks[schedule_id].cancel()
-        del _scheduled_tasks[schedule_id]
-        cancelled_pending = True
-
-    # Mark as "ran today" to skip this instance
-    today_str = now_eastern().strftime("%Y-%m-%d")
-    update_schedule_last_run(schedule_id, today_str)
-
-    # Reschedule for next week
-    sched_data = {
-        "id": schedule_id,
-        "discord_id": user_id,
-        "task_type": sched["task_type"],
-        "day_of_week": sched["day_of_week"],
-        "hour": sched["hour"],
-        "minute": sched["minute"],
-        "last_run": today_str,
-        "params": sched.get("params"),
-    }
-    task = asyncio.create_task(schedule_next_run(sched_data))
-    _scheduled_tasks[schedule_id] = task
 
     day_name = DAY_NAMES.get(sched["day_of_week"], "Unknown")
 
@@ -2964,7 +2835,6 @@ async def schedule_cancel(
         )
 
     await interaction.response.send_message(msg, ephemeral=True)
-    log.info(f"User {user_id} skipped schedule #{schedule_id} for this week")
 
 
 # ============== Background Scheduler ==============
@@ -2974,6 +2844,137 @@ _scheduled_tasks: dict[int, asyncio.Task] = {}
 
 # Track currently running scheduled processes: schedule_id -> (process, task_name)
 _running_scheduled: dict[int, tuple[asyncio.subprocess.Process, str]] = {}
+
+
+# Schedule operations. The /schedule commands, the list view's buttons, and the HTTP API all call these on
+# the bot's loop. Each returns the stored schedule, or None when the id is not the user's.
+
+def _user_schedule(discord_id: int, schedule_id: int) -> dict | None:
+    return next((s for s in get_user_schedules(discord_id) if s["id"] == schedule_id), None)
+
+
+def create_schedule(
+    discord_id: int,
+    task_type: str,
+    day_of_week: int,
+    hour: int,
+    minute: int,
+    params: dict | None = None,
+    run_at: str | None = None,
+    one_time: bool = False,
+) -> dict:
+    """Save a schedule and start its timer now, rather than at the next 5-minute check."""
+    schedule_id = save_schedule(
+        discord_id=discord_id,
+        task_type=task_type,
+        day_of_week=day_of_week,
+        hour=hour,
+        minute=minute,
+        params=params,
+        run_at=run_at,
+        one_time=one_time,
+    )
+    sched = {
+        "id": schedule_id,
+        "discord_id": discord_id,
+        "task_type": task_type,
+        "day_of_week": day_of_week,
+        "hour": hour,
+        "minute": minute,
+        "last_run": None,
+        "params": params,
+        "run_at": run_at,
+        "one_time": one_time,
+    }
+    if schedule_id not in _scheduled_tasks:
+        _scheduled_tasks[schedule_id] = asyncio.create_task(schedule_next_run(sched))
+    return sched
+
+
+def pause_schedule(discord_id: int, schedule_id: int) -> dict | None:
+    if not set_schedule_enabled(discord_id, schedule_id, False):
+        return None
+    log.info(f"User {discord_id} paused schedule #{schedule_id}")
+    return _user_schedule(discord_id, schedule_id)
+
+
+def resume_schedule(discord_id: int, schedule_id: int) -> dict | None:
+    if not set_schedule_enabled(discord_id, schedule_id, True):
+        return None
+    log.info(f"User {discord_id} resumed schedule #{schedule_id}")
+    return _user_schedule(discord_id, schedule_id)
+
+
+def skip_schedule(discord_id: int, schedule_id: int) -> dict | None:
+    if not set_schedule_skip_next(discord_id, schedule_id, True):
+        return None
+    log.info(f"User {discord_id} set skip_next for schedule #{schedule_id}")
+    return _user_schedule(discord_id, schedule_id)
+
+
+async def _stop_scheduled_run(schedule_id: int) -> bool:
+    """Stop the schedule's run in flight, if any, and say whether there was one."""
+    if schedule_id not in _running_scheduled:
+        return False
+    process, _ = _running_scheduled[schedule_id]
+    process.terminate()
+    try:
+        await asyncio.wait_for(process.wait(), timeout=5.0)
+    except asyncio.TimeoutError:
+        log.warning(f"Schedule #{schedule_id}: the run ignored terminate for 5s, killing it")
+        process.kill()
+        await process.wait()
+    # run_scheduled_script drops the entry itself when its process ends, which can land during the wait.
+    _running_scheduled.pop(schedule_id, None)
+    log.info(f"Cancelled running process for schedule #{schedule_id}")
+    return True
+
+
+def _cancel_pending_timer(schedule_id: int) -> None:
+    pending = _scheduled_tasks.pop(schedule_id, None)
+    if pending:
+        pending.cancel()
+
+
+async def cancel_schedule(discord_id: int, schedule_id: int) -> dict | None:
+    """Stop a run in flight, mark today as run so today's run is skipped, and start the timer again."""
+    sched = _user_schedule(discord_id, schedule_id)
+    if not sched:
+        return None
+    await _stop_scheduled_run(schedule_id)
+    _cancel_pending_timer(schedule_id)
+
+    # Mark as "ran today" to skip this instance
+    today_str = now_eastern().strftime("%Y-%m-%d")
+    update_schedule_last_run(schedule_id, today_str)
+
+    # Reschedule for next week
+    sched_data = {
+        "id": schedule_id,
+        "discord_id": discord_id,
+        "task_type": sched["task_type"],
+        "day_of_week": sched["day_of_week"],
+        "hour": sched["hour"],
+        "minute": sched["minute"],
+        "last_run": today_str,
+        "params": sched.get("params"),
+    }
+    _scheduled_tasks[schedule_id] = asyncio.create_task(schedule_next_run(sched_data))
+    log.info(f"User {discord_id} skipped schedule #{schedule_id} for this week")
+    return _user_schedule(discord_id, schedule_id)
+
+
+async def remove_schedule(discord_id: int, schedule_id: int) -> dict | None:
+    """Stop a run in flight, stop the timer, and delete the schedule."""
+    sched = _user_schedule(discord_id, schedule_id)
+    if not sched:
+        return None
+    await _stop_scheduled_run(schedule_id)
+    _cancel_pending_timer(schedule_id)
+    if not delete_schedule(discord_id, schedule_id):
+        return None
+    log.info(f"User {discord_id} removed schedule #{schedule_id}")
+    return sched
 
 
 async def schedule_next_run(sched: dict):
@@ -3238,26 +3239,13 @@ async def run_scheduled_task(sched: dict):
         duration = params.get("duration", 2.0)
         court = params.get("court", "any")
 
-        # Build court booking command
-        cmd = [
-            get_python_path(),
-            str(get_script_dir() / "court_booking.py"),
-            "--time", booking_time,
-            "--duration", str(duration),
-            "--date", "latest",  # Always book the latest available date
-            "--direct",
-            "--email", email,
-            "--password", password,
-            "--no-wait",  # Execute immediately - scheduler already handles timing
-        ]
-
-        # Add court if specified
-        if court and court.lower() != "any":
-            cmd.extend(["--court", court])
         # Schedules saved before the private option have no "private" key.
         private = bool(params.get("private"))
-        if private:
-            cmd.append("--private")
+        # The latest open date, at once: the scheduler already waited for the run time.
+        # A stored "5C,6A" runs with --courts, and one court with --court.
+        cmd, _ = build_book_command(
+            email, password, booking_time, duration, "latest", court, private=private, no_wait=True,
+        )
 
         court_display = "Any" if court.lower() == "any" else court.replace("Pickleball Court ", "").replace(" (Bubble B)", "")
         booking_time_12h = _format_12h(booking_time)
@@ -3863,6 +3851,18 @@ def make_api_backend(loop: asyncio.AbstractEventLoop, discord_id: int) -> BotBac
         courts=COURTS,
         sort_key=sort_courts,
         validate_time=_validate_time,
+        schedules=ScheduleOps(
+            list_rows=get_user_schedules,
+            create=create_schedule,
+            pause=pause_schedule,
+            resume=resume_schedule,
+            skip=skip_schedule,
+            cancel=cancel_schedule,
+            remove=remove_schedule,
+            # A membership test, so the HTTP thread never iterates the dict while the loop changes it.
+            is_running=lambda schedule_id: schedule_id in _running_scheduled,
+            openplay_books=OPENPLAY_BOOKS,
+        ),
     )
 
 
