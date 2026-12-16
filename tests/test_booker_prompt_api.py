@@ -1,6 +1,7 @@
 """The Discord booker prompt and the stored prompt the HTTP API reads stay in step."""
 
 import asyncio
+import threading
 import unittest
 from unittest import mock
 
@@ -193,6 +194,83 @@ class DiscordClaimTest(BookerPromptCase):
         self.assertEqual(i.response.send_message.await_args_list, [mock.call("The cancel of court 5C is still running. Try again in a minute.")])
         self.set_booker.assert_not_called()
         self.assertEqual(self.stored()["answer"], "cancelled")
+
+    def test_yes_i_cant_play_while_a_hand_off_runs_says_busy_and_leaves_the_list_alone(self):
+        async def go():
+            release, started = self.hold_first_job({"status": "transferred", "still_mine": True})
+            await self.ps.apply_action(PID, "cant_play")
+            await self.ps.apply_action(PID, "handoff", "Bo")
+            await asyncio.wait({asyncio.create_task(started.wait()), asyncio.create_task(self.ps.wait_idle())}, return_when=asyncio.FIRST_COMPLETED)
+            self.set_booker.reset_mock()
+            i = interaction()
+            await self.bp.LeaveButton("yes", DAY, COURT).callback(i)
+            release.set()
+            await self.ps.wait_idle()
+            return i
+
+        i = asyncio.run(go())
+        self.assertEqual(i.response.send_message.await_args_list, [mock.call("The handoff of court 5C is still running. Try again in a minute.")])
+        self.set_booker.assert_not_called()
+        self.assertEqual(self.stored()["answer"], "handed_off")
+
+    def test_keep_while_a_cancel_runs_says_busy(self):
+        async def go():
+            release, _ = self.hold_first_job({"status": "cancelled"})
+            for action in ("cant_play", "cancel", "confirm_cancel"):
+                await self.ps.apply_action(PID, action)
+            i = interaction([self.bp.KEEP])
+            await self.bp.HandoffSelect(DAY, COURT).callback(i)
+            release.set()
+            await self.ps.wait_idle()
+            return i
+
+        i = asyncio.run(go())
+        self.assertEqual(i.response.send_message.await_args_list, [mock.call("The cancel of court 5C is still running. Try again in a minute.")])
+        self.assertEqual(self.stored()["answer"], "cancelled")
+
+    def test_an_api_cancel_that_starts_during_im_playing_gets_a_busy_reply_in_discord(self):
+        async def go():
+            release, _ = self.hold_first_job({"status": "cancelled"})
+            for action in ("cant_play", "cancel"):
+                await self.ps.apply_action(PID, action)
+            in_call, gate = threading.Event(), threading.Event()
+
+            def slow_signup(*args):
+                in_call.set()
+                gate.wait()
+
+            self.set_booker.side_effect = slow_signup
+            i = interaction()
+            tap = asyncio.create_task(self.bp.PlayingButton("in", DAY, COURT).callback(i))
+            await asyncio.wait({tap, asyncio.create_task(asyncio.to_thread(in_call.wait))}, return_when=asyncio.FIRST_COMPLETED)
+            # Frees the waiting thread when the tap ended without a sign-up call.
+            in_call.set()
+            self.set_booker.side_effect = None
+            try:
+                await self.ps.apply_action(PID, "confirm_cancel")
+            finally:
+                gate.set()
+            await tap
+            mid_job = self.stored()
+            release.set()
+            await self.ps.wait_idle()
+            return i, mid_job
+
+        i, mid_job = asyncio.run(go())
+        self.assertEqual(i.response.send_message.await_args_list, [mock.call("The cancel of court 5C is still running. Try again in a minute.")])
+        self.assertEqual((mid_job["answer"], mid_job["pending_action"]), (None, "cancel"))
+
+    def test_a_discord_cancel_whose_reply_fails_releases_the_claim(self):
+        i = interaction()
+        i.response.edit_message.side_effect = RuntimeError("Discord is down")
+
+        async def go():
+            with self.assertRaises(RuntimeError):
+                await self.bp.CancelCourtButton("yes", DAY, COURT).callback(i)
+
+        asyncio.run(go())
+        self.assertIsNone(self.stored()["pending_action"])
+        self.run_jobs.assert_not_called()
 
 
 class CancelOutcomeWordingTest(BookerPromptCase):
