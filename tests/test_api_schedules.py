@@ -395,15 +395,18 @@ class ManageTest(ScheduleRoutesCase):
         self.assertIs(out["skip_next"], False)
         self.assertEqual(self.rows()[0]["last_run"], "2026-12-16")
 
-    def test_cancel_in_the_run_minute_stops_the_starting_run(self):
-        # Runs Wednesday 11:59 and it is Wednesday noon: the timer has woken and is starting the run.
+    def test_cancel_after_a_missed_run_time_skips_the_coming_run(self):
+        # Runs Wednesday 11:59, and it is Wednesday noon with no run today, since the schedule was made after
+        # its run time. The timer waits for next Wednesday, so that is the run to skip.
         sid = self.create({"kind": "book", "day": "tuesday", "time": "12:04", "duration": 2})["id"]
         timer = bot._scheduled_tasks[sid]
         status, out = self.call("POST", f"/schedules/{sid}/cancel")
         self.assertEqual(status, 200, out)
+        self.assertEqual((out["skip_next"], out["next_run"]), (True, "2026-12-23T11:59:00-05:00"))
         row = next(r for r in self.rows() if r["id"] == sid)
-        self.assertEqual((row["skip_next"], row["last_run"]), (False, "2026-12-16"))
-        self.assertTrue(timer.cancelled())
+        self.assertEqual((row["skip_next"], row["last_run"]), (True, None))
+        self.assertIs(bot._scheduled_tasks[sid], timer)
+        self.assertEqual(timer.cancelling(), 0)
 
     def test_cancel_stops_a_run_that_is_waiting_on_discord(self):
         # The timer has woken and run_scheduled_task is fetching the Discord user, before any process starts.
