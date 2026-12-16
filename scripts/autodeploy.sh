@@ -43,13 +43,29 @@ say() {
   fi
 }
 
+# The Discord notice goes first and decides the exit status. The Clawd Office alert runs either way,
+# and its failure only leaves a line in the deploy log.
 notify_failure() {
   "$PYTHON" -c '
 import sys
 from dotenv import load_dotenv
 load_dotenv(".env")
-from utils.discord import send_discord_notification
-send_discord_notification(sys.argv[1], title="Bot auto-deploy failed", success=False)
+discord_error = None
+try:
+    from utils.discord import send_discord_notification
+    send_discord_notification(sys.argv[1], title="Bot auto-deploy failed", success=False)
+except BaseException as e:
+    discord_error = e
+try:
+    from utils.alerts import is_configured, send_alert_now
+    if send_alert_now("info", "Bot auto-deploy failed", sys.argv[1]):
+        print("Clawd Office alert sent")
+    elif is_configured():
+        print("Clawd Office alert not sent: the board did not accept it", file=sys.stderr)
+except BaseException as e:
+    print(f"Clawd Office alert failed: {e!r}", file=sys.stderr)
+if discord_error is not None:
+    raise discord_error
 ' "$1" >>"$DEPLOY_LOG" 2>&1 || say "discord notice failed"
 }
 
