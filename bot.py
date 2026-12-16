@@ -2863,6 +2863,7 @@ _running_scheduled: dict[int, tuple[asyncio.subprocess.Process, str]] = {}
 
 # Schedules whose timer has woken and is inside run_scheduled_task. The timer calls it right after reading
 # skip_next, and it adds the id before its first await, so cancel can tell a starting run from one not yet due.
+# check_schedules also leaves these timers running.
 _runs_in_progress: set[int] = set()
 
 
@@ -3005,9 +3006,7 @@ async def remove_schedule(discord_id: int, schedule_id: int) -> dict | None:
     if not sched:
         return None
     if _run_ended(schedule_id):
-        # Leave the timer to send the ended run's result. It finds the row gone and stops there. Untracked,
-        # check_schedules has no timer to cancel for the missing row.
-        _scheduled_tasks.pop(schedule_id, None)
+        # Leave the timer to send the ended run's result. It finds the row gone and stops there.
         log.info(f"Schedule #{schedule_id}: its run ended, so its result goes out after the removal")
     else:
         await _stop_scheduled_run(schedule_id)
@@ -3208,6 +3207,12 @@ async def check_schedules():
 
     # Cancel tasks for deleted schedules
     for sched_id in list(_scheduled_tasks.keys()):
+        # A run in progress finishes even when its row is paused or deleted: cancel and delete stop a live run
+        # themselves, and the timer finds no row once the run ends, so it stops without rescheduling.
+        if sched_id in _runs_in_progress:
+            if sched_id not in current_ids:
+                log.info(f"Schedule #{sched_id} is paused or removed during its run, so the run finishes first")
+            continue
         if sched_id not in current_ids:
             log.info(f"Schedule #{sched_id} removed, cancelling task")
             _scheduled_tasks[sched_id].cancel()

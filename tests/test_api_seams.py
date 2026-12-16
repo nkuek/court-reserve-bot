@@ -137,6 +137,9 @@ class EndedRunTest(ScheduleRoutesCase):
         proc = self.on_loop(run_to_the_end())
         # run_scheduled_script keeps the entry until its finally, after the result DM and the booker prompt.
         bot._running_scheduled[self.sid] = (proc, "Court Booking (Scheduled)")
+        # run_scheduled_task holds the id for the whole run, the result included.
+        bot._runs_in_progress.add(self.sid)
+        self.addCleanup(bot._runs_in_progress.discard, self.sid)
 
     def assert_timer_left_running(self, timer):
         self.on_loop(asyncio.sleep(0))
