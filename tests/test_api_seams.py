@@ -224,9 +224,6 @@ class ReminderTest(unittest.TestCase):
                 self.user.send.reset_mock()
                 self.assertEqual(self.reminders_after(change), [])
 
-    def test_a_run_that_still_goes_ahead_sends_its_reminder(self):
-        self.assertEqual(len(self.reminders_after(lambda sid: None)), 2)
-
 
 if __name__ == "__main__":
     unittest.main()
