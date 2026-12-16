@@ -66,8 +66,9 @@ def courts_from_param(court: str | None, courts: list[tuple[str, str]]) -> list[
     for short, full in courts:
         lookup[short.upper()] = short
         lookup[full.upper()] = short
+    # Discord's /schedule book stores the court as typed, and people type "#7A" as the club writes it.
     pieces = [p.strip() for p in court.split(",")]
-    return [lookup.get(p.upper(), p) for p in pieces if p]
+    return [lookup.get(p.lstrip("#").strip().upper(), p) for p in pieces if p]
 
 
 def court_param(names: list[str], courts: list[tuple[str, str]]) -> str:
