@@ -12,8 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from discord.ext import tasks
 
-from utils import alerts
-from utils.alerts import send_alert
+from utils.alerts import send_alert, start as start_alert_sender
 from utils.discord import send_discord_notification
 from utils.poll_queue import due_polls, mark_attempt, mark_failed, mark_sent
 from utils import signup_app
@@ -114,7 +113,7 @@ async def sync_group_members():
 
 def start_poll_dispatcher() -> None:
     # Runs at bot startup, so alerts a deploy restart left queued go out without waiting for a new one.
-    alerts.start()
+    start_alert_sender()
     if not is_configured():
         log.info("WHATSAPP_GROUP_JID not set, poll dispatcher disabled")
         return
