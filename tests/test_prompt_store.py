@@ -233,6 +233,34 @@ class ActionTest(StoreCase):
         self.assertEqual((self.stored()["stage"], self.stored()["pending_action"]), ("confirm_cancel", None))
         self.run_jobs.assert_not_called()
 
+    def test_a_request_cancelled_before_its_job_starts_releases_the_prompt(self):
+        import threading
+
+        self.run_actions("cant_play", "cancel")
+        entered, release = threading.Event(), threading.Event()
+
+        def slow_app(*args):
+            entered.set()
+            release.wait(5)
+
+        self.set_booker.side_effect = slow_app
+
+        async def go():
+            task = asyncio.create_task(self.ps.apply_action(PID, "confirm_cancel"))
+            while not entered.is_set():
+                await asyncio.sleep(0.01)  # flake-lint: polls until the worker thread enters the sign-up call
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            release.set()
+            await self.ps.wait_idle()
+
+        asyncio.run(go())
+        self.assertEqual((self.stored()["stage"], self.stored()["pending_action"]), ("confirm_cancel", None))
+        self.run_jobs.assert_not_called()
+
     def test_cant_play_with_the_signup_app_down_is_upstream(self):
         self.players.side_effect = OSError("app down")
         e = self.error_of("cant_play")

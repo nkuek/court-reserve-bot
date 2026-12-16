@@ -380,6 +380,11 @@ async def _start_job(pid: str, action: str, day: str, court: str, name: str | No
         log.warning(f"Booker prompt {pid}: could not take the booker off the list before the {action}: {e}")
         _save(pid, pending_action=None)
         raise PromptError("upstream", f"Couldn't update the sign-up app: {e}") from e
+    except BaseException:
+        # The caller was cancelled, as when an HTTP client hangs up. No job starts, so the claim must go too.
+        log.warning(f"Booker prompt {pid}: the {action} request was cancelled before its job started")
+        _save(pid, pending_action=None)
+        raise
     saved = _save(pid, message=message)
     task = asyncio.create_task(_finish_job(pid, action, day, court, name, int(time.time())))
     _jobs.add(task)
