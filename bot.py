@@ -1706,7 +1706,7 @@ def build_book_command(
                     break
             cmd.extend(["--court", court_full])
 
-    # With neither flag, court_booking.py waits until 1 minute before the reservation time.
+    # With neither flag, court_booking.py waits until 2 minutes before the booking window opens.
     if wait_until:
         cmd.extend(["--wait-until", wait_until])
     if no_wait:
