@@ -3215,9 +3215,11 @@ async def run_scheduled_task(sched: dict):
     email, password = credentials
 
     # Get the Discord user to send notifications
+    # Each await here catches Exception only: a bare except would swallow the CancelledError that
+    # cancel_schedule sends to stop a run that is starting, and the booking would go ahead.
     try:
         user = await client.fetch_user(discord_id)
-    except:
+    except Exception:
         log.warning(f"Schedule #{sched['id']}: Could not fetch user {discord_id}")
         user = None
 
@@ -3238,7 +3240,7 @@ async def run_scheduled_task(sched: dict):
                     f"🕐 **Scheduled Task Starting** (Schedule #{sched['id']})\n"
                     f"Running your scheduled open play registration..."
                 )
-            except:
+            except Exception:
                 pass
 
         # Run the script
@@ -3269,7 +3271,7 @@ async def run_scheduled_task(sched: dict):
                     f"Booking court for **{booking_time_12h}** ({duration}h) — Court: {court_display}"
                     + (" — Private" if private else "")
                 )
-            except:
+            except Exception:
                 pass
 
         # Run the script

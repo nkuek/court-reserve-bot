@@ -3,6 +3,7 @@
 import asyncio
 import importlib.util
 import socket
+import threading
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
@@ -383,6 +384,34 @@ class ManageTest(ScheduleRoutesCase):
         self.assertEqual((row["skip_next"], row["last_run"]), (False, "2026-12-16"))
         self.assertTrue(timer.cancelled())
 
+    def test_cancel_stops_a_run_that_is_waiting_on_discord(self):
+        # The timer has woken and run_scheduled_task is fetching the Discord user, before any process starts.
+        sid = self.create({"kind": "book", "day": "tuesday", "time": "12:04", "duration": 2})["id"]
+        fetching = threading.Event()
+
+        async def slow_fetch(uid):
+            fetching.set()
+            await asyncio.Event().wait()
+
+        run_script = mock.AsyncMock()
+        for p in (mock.patch.object(bot.client, "fetch_user", slow_fetch), mock.patch.object(bot, "run_scheduled_script", run_script)):
+            p.start()
+            self.addCleanup(p.stop)
+        row = dict(next(r for r in self.rows() if r["id"] == sid), discord_id=API_USER)
+
+        async def start_run():
+            bot._scheduled_tasks.pop(sid).cancel()
+            bot._scheduled_tasks[sid] = asyncio.create_task(bot.run_scheduled_task(row))
+            return bot._scheduled_tasks[sid]
+
+        run = asyncio.run_coroutine_threadsafe(start_run(), self.loop).result(5)
+        self.assertTrue(fetching.wait(5))
+        status, out = self.call("POST", f"/schedules/{sid}/cancel")
+        self.assertEqual(status, 200, out)
+        wait_for(run.done)
+        self.assertTrue(run.cancelled())
+        run_script.assert_not_awaited()
+
     def test_cancel_on_a_paused_schedule_leaves_the_run_after_resume(self):
         self.call("POST", f"/schedules/{self.sid}/pause")
         self.call("POST", f"/schedules/{self.sid}/cancel")
@@ -531,6 +560,13 @@ class DiscordReadBackTest(ScheduleRoutesCase):
         reply = self.run_command(bot.schedule_cancel, schedule_id=other)
         self.assertIn("Skipped this week's run", reply.call_args.args[0])
         self.assertIn("Next run: Tuesday, Dec 29", reply.call_args.args[0])
+        # A one-time run whose moment passed a minute ago is starting: cancel stops it, not a later run.
+        due = user_store.save_schedule(discord_id=API_USER, task_type="book", day_of_week=2, hour=11, minute=59,
+                                       params={"booking_time": "12:04", "duration": 2.0, "court": "any"},
+                                       run_at="2026-12-16T11:59:00", one_time=True)
+        self.run_command(bot.schedule_cancel, schedule_id=due)
+        row = next(r for r in self.rows() if r["id"] == due)
+        self.assertEqual((row["skip_next"], row["last_run"]), (False, "2026-12-16"))
         self.run_command(bot.schedule_pause, schedule_id=other)
         reply = self.run_command(bot.schedule_cancel, schedule_id=other)
         self.assertIn("It is paused", reply.call_args.args[0])
