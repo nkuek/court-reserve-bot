@@ -31,6 +31,10 @@ from dotenv import load_dotenv
 
 from discord.ext import tasks
 from constants import VALID_DURATIONS, MAX_DAYS_AHEAD, LOCAL_TZ, now_eastern
+from utils import task_registry
+from utils.alerts import send_alert
+from utils.api import start_from_env as start_api_from_env
+from utils.api.backend import BotBackend, masked
 from utils.poll_dispatcher import start_poll_dispatcher
 from utils.booker_prompt import CancelCourtButton, HandoffSelect, LeaveButton, PlayingButton, ask_booker
 from utils.user_store import (
@@ -334,6 +338,63 @@ def _friendly_failure_reason(reason: str) -> str:
     return reason[:120]
 
 
+def _flag_value(cmd: list[str], flag: str) -> str | None:
+    try:
+        return cmd[cmd.index(flag) + 1]
+    except (ValueError, IndexError):
+        return None
+
+
+def _task_kind(cmd: list[str]) -> str:
+    return "openplay" if any(part.endswith("open_play.py") for part in cmd) else "book"
+
+
+def send_result_alert(task_id: str, task_name: str, summary: str, cmd: list[str], ok: bool, output: str) -> None:
+    """Queue one booking_ok or booking_failed alert for a finished run, with the facts the Discord result embed shows."""
+    try:
+        result = _parse_result_json(output)
+        if ok and result and result.get("success"):
+            court = str(result.get("court_short", "?")).lstrip("#")
+            title = f"Booked court {court}"
+            body = f"Court {court}"
+            if result.get("date"):
+                body += f" on {datetime.strptime(result['date'], '%Y-%m-%d'):%a %m/%d}"
+            # The result JSON carries the court and date only. The time and duration are what the run asked for.
+            if _flag_value(cmd, "--time"):
+                body += f" at {_format_12h(_flag_value(cmd, '--time'))}"
+            if _flag_value(cmd, "--duration"):
+                hours = float(_flag_value(cmd, "--duration"))
+                body += f" for {hours:g} hour{'' if hours == 1 else 's'}"
+            body += "."
+        elif ok:
+            title, body = f"{task_name} succeeded", f"{summary}."
+        elif result:
+            title = f"{task_name} failed"
+            lines = []
+            if result.get("courts_tried"):
+                lines.append(f"Courts tried: {', '.join(c.lstrip('#') for c in result['courts_tried'])}.")
+            if result.get("timed_out"):
+                lines.append(f"{result['timed_out']} request(s) timed out. The booking may have gone through, so check CourtReserve.")
+            reasons = list(dict.fromkeys(_friendly_failure_reason(r) for r in result.get("failure_reasons", [])))
+            lines.extend(f"- {r}" for r in reasons[:3])
+            body = "\n".join(lines) or f"{summary}."
+        else:
+            title = f"{task_name} failed"
+            body = "\n".join([ln.strip() for ln in output.splitlines() if ln.strip()][-3:]) or "The run printed no output."
+        send_alert("booking_ok" if ok else "booking_failed", title, body, alert_id=f"task-{task_id}")
+    except Exception as e:
+        log.error(f"Could not build the result alert for task {task_id}: {e}")
+
+
+def _finish_task(task_id: str, task_name: str, cmd: list[str], returncode: int | None, output: str, cancelled: bool = False) -> str | None:
+    """Record a run's end and send its result alert. A cancelled run, or one already recorded, sends none."""
+    task = task_registry.get(task_id)
+    status = task_registry.finish(task_id, returncode, cancelled)
+    if status in ("done", "failed"):
+        send_result_alert(task_id, task_name, task["summary"], cmd, status == "done", output)
+    return status
+
+
 # Available courts with short names for UI (matching court_booking.py)
 COURTS = [
     ("5A", "Pickleball Court 5A (Bubble B)"),
@@ -592,6 +653,10 @@ def get_script_dir() -> Path:
     return Path(__file__).parent
 
 
+_api_server = None
+_api_start_attempted = False
+
+
 @client.event
 async def on_ready():
     """Called when bot is ready."""
@@ -612,6 +677,15 @@ async def on_ready():
         log.info("Background scheduler started")
 
     start_poll_dispatcher()
+
+    # on_ready fires again after every Discord reconnect, and a second server would fail to bind.
+    global _api_server, _api_start_attempted
+    if not _api_start_attempted:
+        _api_start_attempted = True
+        loop = asyncio.get_running_loop()
+        _api_server = await asyncio.to_thread(
+            start_api_from_env, dict(os.environ), ADMIN_USER_IDS, lambda uid: make_api_backend(loop, uid),
+        )
 
 
 @tree.command(name="ping", description="Check if the bot is online")
@@ -826,6 +900,20 @@ async def account(interaction: discord.Interaction):
         )
 
 
+def build_openplay_command(email: str, password: str, date: str, wait_until: str | None = None) -> list[str]:
+    """The open_play.py command that the /openplay slash command and the HTTP API both run."""
+    cmd = [
+        get_python_path(),
+        str(get_script_dir() / "open_play.py"),
+        "--date", date,
+        "--email", email,
+        "--password", password,
+    ]
+    if wait_until:
+        cmd.extend(["--wait-until", wait_until])
+    return cmd
+
+
 @tree.command(name="openplay", description="Register for an open play event")
 @app_commands.describe(
     date="Date to register (Tuesdays and Thursdays only)",
@@ -849,18 +937,7 @@ async def openplay(
         return
 
     email, password = credentials
-
-    # Build command
-    cmd = [
-        get_python_path(),
-        str(get_script_dir() / "open_play.py"),
-        "--date", date,
-        "--email", email,
-        "--password", password,
-    ]
-
-    if wait_until:
-        cmd.extend(["--wait-until", wait_until])
+    cmd = build_openplay_command(email, password, date, wait_until)
 
     # Send initial response
     embed = discord.Embed(
@@ -1592,6 +1669,61 @@ async def cancel(interaction: discord.Interaction):
         )
 
 
+def build_book_command(
+    email: str,
+    password: str,
+    time: str,
+    duration: float,
+    date: str,
+    court: str = "any",
+    wait_until: str | None = None,
+    private: bool = False,
+    no_wait: bool = False,
+) -> tuple[list[str], str]:
+    """The court_booking.py command that the /book slash command and the HTTP API both run, and its court label."""
+    cmd = [
+        get_python_path(),
+        str(get_script_dir() / "court_booking.py"),
+        "--time", time,
+        "--duration", str(duration),
+        "--date", date,
+        "--direct",
+        "--email", email,
+        "--password", password,
+    ]
+
+    # Add court preference
+    if court and court.lower() != "any":
+        if "," in court:
+            # A comma-separated priority list, such as 5C,6A,6B.
+            cmd.extend(["--courts", court])
+        else:
+            # A single court, given as a full name or a short name.
+            court_full = court
+            for short, full in COURTS:
+                if court.upper() == short.upper():
+                    court_full = full
+                    break
+            cmd.extend(["--court", court_full])
+
+    # With neither flag, court_booking.py waits until 1 minute before the reservation time.
+    if wait_until:
+        cmd.extend(["--wait-until", wait_until])
+    if no_wait:
+        cmd.append("--no-wait")
+    if private:
+        cmd.append("--private")
+
+    # Format court for display
+    if court.lower() == "any":
+        court_display = "Any (auto-select)"
+    elif "," in court:
+        court_display = court.upper()
+    else:
+        court_display = court.replace("Pickleball Court ", "").replace(" (Bubble B)", "")
+    return cmd, court_display
+
+
 @tree.command(name="book", description="Book a pickleball court")
 @app_commands.describe(
     time="Reservation time in 24h format (e.g., 21:00 for 9 PM)",
@@ -1639,47 +1771,7 @@ async def book(
         )
         return
 
-    # Build command
-    cmd = [
-        get_python_path(),
-        str(get_script_dir() / "court_booking.py"),
-        "--time", time,
-        "--duration", str(duration),
-        "--date", date,
-        "--direct",
-        "--email", email,
-        "--password", password,
-    ]
-
-    # Add court preference
-    if court and court.lower() != "any":
-        if "," in court:
-            # Comma-separated priority list (e.g., "5C,6A,6B")
-            cmd.extend(["--courts", court])
-        else:
-            # Single court (full name or short name)
-            # Resolve short name to full name if needed
-            court_full = court
-            for short, full in COURTS:
-                if court.upper() == short.upper():
-                    court_full = full
-                    break
-            cmd.extend(["--court", court_full])
-
-    if wait_until:
-        cmd.extend(["--wait-until", wait_until])
-    # Otherwise, use default behavior: wait until 1 minute before reservation time
-
-    if private:
-        cmd.append("--private")
-
-    # Format court for display
-    if court.lower() == "any":
-        court_display = "Any (auto-select)"
-    elif "," in court:
-        court_display = court.upper()
-    else:
-        court_display = court.replace("Pickleball Court ", "").replace(" (Bubble B)", "")
+    cmd, court_display = build_book_command(email, password, time, duration, date, court, wait_until, private)
 
     # Send initial response
     embed = discord.Embed(
@@ -2977,6 +3069,15 @@ async def schedule_next_run(sched: dict):
             log.info(f"Schedule #{schedule_id}: Sent 1-hour reminder to user {sched['discord_id']}")
         except Exception as e:
             log.warning(f"Schedule #{schedule_id}: Failed to send reminder: {e}")
+        reminder_body = f"It runs {day_name} at {_format_12h(f'{target_hour}:{target_minute:02d}')}."
+        if sched["task_type"] == "book":
+            reminder_body += f" It books a court for {_format_12h((sched.get('params') or {}).get('booking_time', '?'))}."
+        send_alert(
+            "info",
+            f"Scheduled {sched['task_type']} #{schedule_id} runs in 1 hour",
+            reminder_body,
+            alert_id=f"reminder-{schedule_id}-{next_run:%Y%m%d}",
+        )
 
         # Wait the remaining hour
         await asyncio.sleep(3600)
@@ -3012,6 +3113,13 @@ async def schedule_next_run(sched: dict):
             await user.send(msg)
         except:
             pass
+        send_alert(
+            "info",
+            f"Skipped scheduled task #{schedule_id}",
+            "This run was skipped as requested. "
+            + ("This was a one-time schedule, and the bot deletes it now." if current_sched.get("one_time") else "The schedule resumes next week."),
+            alert_id=f"skip-{schedule_id}-{today_str}",
+        )
         update_schedule_last_run(schedule_id, today_str)
         if current_sched.get("one_time"):
             admin_delete_schedule(schedule_id)
@@ -3171,6 +3279,7 @@ async def run_scheduled_task(sched: dict):
 
 async def run_scheduled_script(cmd: list[str], task_name: str, discord_id: int, user, schedule_id: int | None = None):
     """Run a script for a scheduled task with live log updates."""
+    task_id = f"sched-{schedule_id}-{now_eastern():%Y%m%d-%H%M}" if schedule_id is not None else str(uuid.uuid4())[:8]
     try:
         env = os.environ.copy()
         env["HEADLESS"] = "true"
@@ -3187,6 +3296,7 @@ async def run_scheduled_script(cmd: list[str], task_name: str, discord_id: int, 
         # Track this running process so it can be cancelled
         if schedule_id is not None:
             _running_scheduled[schedule_id] = (process, task_name)
+        task_registry.register(task_id, _task_kind(cmd), task_name, process, schedule_id=schedule_id)
 
         output_lines = []
         last_update_time = datetime.now()
@@ -3252,6 +3362,7 @@ async def run_scheduled_script(cmd: list[str], task_name: str, discord_id: int, 
         await read_task
         await process.wait()
         output = "\n".join(output_lines)
+        _finish_task(task_id, task_name, cmd, process.returncode, output, cancelled=bool(cancel_view and cancel_view.cancelled))
 
         # Delete the live log message - we'll send a final result
         if status_message:
@@ -3381,6 +3492,7 @@ async def run_scheduled_script(cmd: list[str], task_name: str, discord_id: int, 
 
     except Exception as e:
         log.error(f"Error running scheduled script: {e}")
+        _finish_task(task_id, task_name, cmd, None, f"Bot error: {e}")
         if user:
             try:
                 embed = discord.Embed(
@@ -3424,6 +3536,7 @@ async def _run_script(interaction: discord.Interaction, cmd: list[str], task_nam
             running_tasks[user_id] = []
         description = task_desc or task_name
         running_tasks[user_id].append((task_id, process, description))
+        task_registry.register(task_id, _task_kind(cmd), description, process)
 
         # Collect output and send periodic updates
         output_lines = []
@@ -3499,6 +3612,7 @@ async def _run_script(interaction: discord.Interaction, cmd: list[str], task_nam
         await process.wait()
 
         output = "\n".join(output_lines)
+        _finish_task(task_id, task_name, cmd, process.returncode, output, cancelled=cancel_view.cancelled)
 
         # Remove this specific task from running tasks
         if user_id in running_tasks:
@@ -3660,6 +3774,7 @@ async def _run_script(interaction: discord.Interaction, cmd: list[str], task_nam
 
     except Exception as e:
         log.error(f"Error running script: {e}")
+        _finish_task(task_id, task_name, cmd, None, f"Bot error: {e}")
 
         # Remove this specific task from running tasks
         if user_id in running_tasks:
@@ -3687,6 +3802,68 @@ async def _run_script(interaction: discord.Interaction, cmd: list[str], task_nam
             await interaction.user.send(embed=embed)
         except discord.Forbidden:
             await interaction.followup.send(content=user_mention, embed=embed)
+
+
+# Strong references, so a running API task's collector is not garbage collected.
+_api_runs: set[asyncio.Task] = set()
+
+
+async def start_api_task(cmd: list[str], task_name: str, summary: str, user_id: int) -> str:
+    """Start a booking or open play run for the HTTP API and return its task id without waiting for it."""
+    env = os.environ.copy()
+    env["HEADLESS"] = "true"
+    env["ENABLE_TRACING"] = "true"
+    process = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        cwd=get_script_dir(),
+        env=env,
+    )
+    task_id = str(uuid.uuid4())[:8]
+    task_registry.register(task_id, _task_kind(cmd), summary, process)
+    # Listed under the API user too, so Discord's /cancel and the admin views see the run.
+    running_tasks.setdefault(user_id, []).append((task_id, process, summary))
+    log.info(f"[API] {task_name} task {task_id} started: {masked(cmd)}")
+    run = asyncio.create_task(_collect_api_task(task_id, process, cmd, task_name, user_id))
+    _api_runs.add(run)
+    run.add_done_callback(_api_runs.discard)
+    return task_id
+
+
+async def _collect_api_task(task_id: str, process, cmd: list[str], task_name: str, user_id: int) -> None:
+    try:
+        out, _ = await process.communicate()
+        output = out.decode(errors="replace") if out else ""
+        status = _finish_task(task_id, task_name, cmd, process.returncode, output)
+        log.info(f"[API] {task_name} task {task_id} ended {status} with exit code {process.returncode}")
+        if status == "done":
+            await ask_booker(None, _parse_result_json(output))
+    except Exception as e:
+        log.error(f"[API] {task_name} task {task_id} failed in the bot: {e}")
+        _finish_task(task_id, task_name, cmd, None, f"Bot error: {e}")
+    finally:
+        left = [t for t in running_tasks.get(user_id, []) if t[0] != task_id]
+        if left:
+            running_tasks[user_id] = left
+        else:
+            running_tasks.pop(user_id, None)
+
+
+def make_api_backend(loop: asyncio.AbstractEventLoop, discord_id: int) -> BotBackend:
+    """The HTTP API's backend, wired to this module's live objects."""
+    return BotBackend(
+        loop,
+        discord_id,
+        # Looked up at call time, so a test that patches get_user_credentials reaches it.
+        get_credentials=lambda uid: get_user_credentials(uid),
+        build_book_command=build_book_command,
+        build_openplay_command=build_openplay_command,
+        start_task=start_api_task,
+        courts=COURTS,
+        sort_key=sort_courts,
+        validate_time=_validate_time,
+    )
 
 
 def _validate_time(time_str: str) -> bool:
