@@ -223,8 +223,8 @@ Every request needs `Authorization: Bearer $COURTBOT_API_TOKEN`, or it gets a
 | `POST /schedules/{id}/cancel` | Stops a run in flight and marks today as run. A `once` schedule is deleted instead, and the reply is `{ok: true}` |
 | `DELETE /schedules/{id}` | Stops a run in flight and deletes the schedule. Returns `{ok: true}` |
 
-A schedule's `day`, `date`, and `time` say when the game is played, not when
-the bot runs. A booking run books the date 6 days ahead (`MAX_DAYS_AHEAD`), so
+For `book` and `once`, `day`, `date`, and `time` say when the game is played,
+not when the bot runs (open play differs, below). A booking run books the date 6 days ahead (`MAX_DAYS_AHEAD`), so
 the bot runs 6 days before the game, 5 minutes before the slot. A `book` for
 `{day: "monday", time: "20:00"}` runs every Tuesday at 19:55. The API takes no
 run time, and a `time` before 00:05 is refused, because its run would fall on

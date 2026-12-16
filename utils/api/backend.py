@@ -337,7 +337,7 @@ class BotBackend:
 
     def _own_row(self, schedule_id: str) -> tuple[int, dict]:
         """The API user's stored row for the id. 404 for an unknown id and for another user's schedule alike."""
-        sid = int(schedule_id) if schedule_id.isdigit() else None
+        sid = int(schedule_id) if schedule_id.isascii() and schedule_id.isdigit() else None
         row = next((r for r in self.sched.list_rows(self.discord_id) if r["id"] == sid), None)
         if row is None:
             raise ApiError("not_found", f"No schedule {schedule_id}.")

@@ -96,6 +96,7 @@ class NextRunTest(unittest.TestCase):
             ("run day later this week", {"day_of_week": 4, "hour": 19, "minute": 55, "last_run": None}, wed_noon, datetime(2026, 12, 18, 19, 55)),
             ("run day earlier in the week", {"day_of_week": 0, "hour": 7, "minute": 0, "last_run": "2026-12-14"}, wed_noon, datetime(2026, 12, 21, 7, 0)),
             ("today, before the run time", {"day_of_week": 2, "hour": 19, "minute": 55, "last_run": None}, wed_noon, datetime(2026, 12, 16, 19, 55)),
+            ("today, at the run minute", {"day_of_week": 2, "hour": 19, "minute": 55, "last_run": "2026-12-09"}, datetime(2026, 12, 16, 19, 55, tzinfo=LOCAL_TZ), datetime(2026, 12, 23, 19, 55)),
             ("today, after the run time", {"day_of_week": 2, "hour": 19, "minute": 55, "last_run": "2026-12-09"}, wed_evening, datetime(2026, 12, 23, 19, 55)),
             ("today, already ran today", {"day_of_week": 2, "hour": 21, "minute": 0, "last_run": "2026-12-16"}, wed_noon, datetime(2026, 12, 23, 21, 0)),
         ]
@@ -321,6 +322,14 @@ class ManageTest(ScheduleRoutesCase):
         self.assertEqual(status, 200, out)
         self.assertEqual((out["paused"], out["next_run"]), (False, before))
         self.assertTrue(self.rows()[0]["enabled"])
+
+    def test_a_paused_open_play_schedule_still_lists(self):
+        sid = self.create({"kind": "openplay", "day": "tuesday", "time": "19:00"})["id"]
+        self.call("POST", f"/schedules/{sid}/pause")
+        status, out = self.call("GET", "/schedules")
+        self.assertEqual(status, 200, out)
+        row = next(r for r in out if r["id"] == sid)
+        self.assertEqual((row["paused"], row["next_run"], row["books_for"], row["day"]), (True, None, None, "tuesday"))
 
     def test_skip_sets_skip_next(self):
         status, out = self.call("POST", f"/schedules/{self.sid}/skip")
