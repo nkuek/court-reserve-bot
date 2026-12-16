@@ -112,6 +112,89 @@ class DiscordAnswerTest(BookerPromptCase):
         self.assertEqual(self.stored()["answer"], "handed_off")
 
 
+class DiscordClaimTest(BookerPromptCase):
+    """Discord answers and API jobs share the prompt's pending_action claim, so neither runs over the other."""
+
+    def setUp(self):
+        super().setUp()
+        self.ps.record_prompt(DAY, COURT)
+
+    def hold_first_job(self, result):
+        """Make the first CourtReserve job wait for the returned release event. Later jobs return result at once.
+
+        Call inside the loop. Only the first job waits, so a second job the code should never start cannot hang the test."""
+        release, started = asyncio.Event(), asyncio.Event()
+
+        async def held(jobs):
+            if not started.is_set():
+                started.set()
+                await release.wait()
+            return [result]
+
+        self.run_jobs.side_effect = held
+        return release, started
+
+    def test_a_discord_cancel_while_an_api_hand_off_runs_says_busy_and_starts_nothing(self):
+        async def go():
+            release, started = self.hold_first_job({"status": "transferred", "still_mine": True})
+            await self.ps.apply_action(PID, "cant_play")
+            await self.ps.apply_action(PID, "handoff", "Bo")
+            # The API job must hold the first slot. Waits for it to start, or to end without one, so neither outcome hangs.
+            await asyncio.wait({asyncio.create_task(started.wait()), asyncio.create_task(self.ps.wait_idle())}, return_when=asyncio.FIRST_COMPLETED)
+            i = interaction()
+            await self.bp.CancelCourtButton("yes", DAY, COURT).callback(i)
+            release.set()
+            await self.ps.wait_idle()
+            return i
+
+        i = asyncio.run(go())
+        self.assertEqual(i.response.send_message.await_args_list, [mock.call("The handoff of court 5C is still running. Try again in a minute.")])
+        self.assertEqual(self.run_jobs.await_args_list, [mock.call([{"action": "transfer", "date": DAY, "court": COURT, "to": "Bo Chen"}])])
+        self.assertEqual(self.stored()["answer"], "handed_off")
+
+    def test_an_api_action_while_a_discord_hand_off_runs_is_busy(self):
+        async def go():
+            release, started = self.hold_first_job({"status": "transferred", "still_mine": True})
+            await self.bp.LeaveButton("yes", DAY, COURT).callback(interaction())
+            tap = asyncio.create_task(self.bp.HandoffSelect(DAY, COURT).callback(interaction(["Bo Chen"])))
+            # Waits for the job to start, or for the tap to end without one, so neither outcome hangs.
+            await asyncio.wait({tap, asyncio.create_task(started.wait())}, return_when=asyncio.FIRST_COMPLETED)
+            try:
+                await self.ps.apply_action(PID, "cancel")
+                code = None
+            except self.ps.PromptError as e:
+                code = e.code
+            release.set()
+            await tap
+            return code
+
+        self.assertEqual(asyncio.run(go()), "busy")
+        self.assertEqual((self.stored()["stage"], self.stored()["answer"], self.stored()["pending_action"]), ("playing", "handed_off", None))
+
+    def test_a_discord_cancel_sends_the_cancel_note_alert(self):
+        self.tap(lambda: self.bp.CancelCourtButton("yes", DAY, COURT))
+        notes = [c for c in self.alert.call_args_list if c.args[0] == "cancel_note"]
+        self.assertEqual([c.args for c in notes], [("cancel_note", "Court 5C on Sun 12/20", "Cancelled court 5C on Sun 12/20. It's off the sign-up app too.")])
+        self.assertRegex(notes[0].kwargs["alert_id"], rf"^prompt-{PID}-cancel-\d+$")
+
+    def test_im_playing_while_a_cancel_runs_says_busy_and_leaves_the_list_alone(self):
+        async def go():
+            release, _ = self.hold_first_job({"status": "cancelled"})
+            for action in ("cant_play", "cancel", "confirm_cancel"):
+                await self.ps.apply_action(PID, action)
+            self.set_booker.reset_mock()
+            i = interaction()
+            await self.bp.PlayingButton("in", DAY, COURT).callback(i)
+            release.set()
+            await self.ps.wait_idle()
+            return i
+
+        i = asyncio.run(go())
+        self.assertEqual(i.response.send_message.await_args_list, [mock.call("The cancel of court 5C is still running. Try again in a minute.")])
+        self.set_booker.assert_not_called()
+        self.assertEqual(self.stored()["answer"], "cancelled")
+
+
 class CancelOutcomeWordingTest(BookerPromptCase):
     """Pins the Discord cancel sentences that moved out of CancelCourtButton.callback."""
 
