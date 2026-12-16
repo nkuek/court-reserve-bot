@@ -36,6 +36,7 @@ from utils.alerts import send_alert
 from utils.api import start_from_env as start_api_from_env
 from utils.api.backend import BotBackend, masked
 from utils.api.schedules import ScheduleOps
+from utils.api.schedules import next_run as next_run_at
 from utils.poll_dispatcher import start_poll_dispatcher
 from utils.booker_prompt import CancelCourtButton, HandoffSelect, LeaveButton, PlayingButton, ask_booker
 from utils.user_store import (
@@ -2819,19 +2820,27 @@ async def schedule_cancel(
         )
         return
 
-    day_name = DAY_NAMES.get(sched["day_of_week"], "Unknown")
+    if sched.get("one_time"):
+        next_line = "This one-time schedule will not run."
+    elif (upcoming := next_run_at(sched, now_eastern())) is None:
+        next_line = f"Next run: {DAY_NAMES.get(sched['day_of_week'], 'Unknown')} (next week)"
+    else:
+        # The timer wakes for the skipped run, so the next real run is a week after it.
+        if sched.get("skip_next"):
+            upcoming += timedelta(days=7)
+        next_line = f"Next run: {upcoming:%A, %b} {upcoming.day}"
 
     if cancelled_process:
         msg = (
             f"🛑 **Cancelled running task** for schedule **#{schedule_id}**\n"
             f"This week's {sched['task_type']} has been stopped and skipped.\n"
-            f"Next run: {day_name} (next week)"
+            f"{next_line}"
         )
     else:
         msg = (
             f"⏭️ **Skipped this week's run** for schedule **#{schedule_id}**\n"
             f"The {sched['task_type']} will not run this week.\n"
-            f"Next run: {day_name} (next week)"
+            f"{next_line}"
         )
 
     await interaction.response.send_message(msg, ephemeral=True)
@@ -2943,7 +2952,8 @@ async def cancel_schedule(discord_id: int, schedule_id: int) -> dict | None:
         return None
     today_str = now_eastern().strftime("%Y-%m-%d")
     stopped = await _stop_scheduled_run(schedule_id)
-    if not stopped and sched["last_run"] != today_str:
+    # A paused schedule has no run this week, and a skip_next set now would skip the first run after resume.
+    if not stopped and sched["enabled"] and sched["last_run"] != today_str:
         # The pending timer reads skip_next when it wakes, the same as /schedule skip.
         set_schedule_skip_next(discord_id, schedule_id, True)
         log.info(f"User {discord_id} cancelled schedule #{schedule_id}: its next run is skipped")

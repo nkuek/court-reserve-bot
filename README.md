@@ -220,7 +220,7 @@ Every request needs `Authorization: Bearer $COURTBOT_API_TOKEN`, or it gets a
 | `POST /schedules/{id}/pause` | Pauses a schedule. `next_run` reads null until it is resumed |
 | `POST /schedules/{id}/resume` | Resumes a paused schedule |
 | `POST /schedules/{id}/skip` | Skips the next run once |
-| `POST /schedules/{id}/cancel` | Skips this week's run: stops it if it is in flight or ran today, and otherwise sets `skip_next`. A `once` schedule is deleted instead, and the reply is `{ok: true}` |
+| `POST /schedules/{id}/cancel` | Skips this week's run: stops a run in flight, leaves a run that finished today as done, and otherwise sets `skip_next`. On a paused schedule it only stops a run in flight. A `once` schedule is deleted instead, and the reply is `{ok: true}` |
 | `DELETE /schedules/{id}` | Stops a run in flight and deletes the schedule. Returns `{ok: true}` |
 
 For `book` and `once`, `day`, `date`, and `time` say when the game is played,

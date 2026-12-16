@@ -373,6 +373,13 @@ class ManageTest(ScheduleRoutesCase):
         self.assertIs(out["skip_next"], False)
         self.assertEqual(self.rows()[0]["last_run"], "2026-12-16")
 
+    def test_cancel_on_a_paused_schedule_leaves_the_run_after_resume(self):
+        self.call("POST", f"/schedules/{self.sid}/pause")
+        self.call("POST", f"/schedules/{self.sid}/cancel")
+        status, out = self.call("POST", f"/schedules/{self.sid}/resume")
+        self.assertEqual(status, 200, out)
+        self.assertIs(out["skip_next"], False)
+
     def test_cancel_on_a_once_stops_its_run_and_deletes_it(self):
         once = self.create({"kind": "once", "date": "2026-12-26", "time": "21:00", "duration": 2})["id"]
         proc = self.in_flight(once)
@@ -499,6 +506,7 @@ class DiscordReadBackTest(ScheduleRoutesCase):
         proc = self.in_flight(sid)
         reply = self.run_command(bot.schedule_cancel, schedule_id=sid)
         self.assertIn("Cancelled running task", reply.call_args.args[0])
+        self.assertIn("Next run: Tuesday, Dec 22", reply.call_args.args[0])
         self.assertEqual(proc.signals, ["terminate"])
         once = self.create({"kind": "once", "date": "2026-12-26", "time": "21:00", "duration": 2})["id"]
         self.in_flight(once)
@@ -508,9 +516,11 @@ class DiscordReadBackTest(ScheduleRoutesCase):
         wait_for(lambda: [t for t in self.timers if t["id"] == once and t["last_run"] == "2026-12-16"])
         restarted = [t for t in self.timers if t["id"] == once][-1]
         self.assertEqual((bool(restarted["one_time"]), restarted["run_at"]), (True, "2026-12-20T20:55:00"))
-        other = self.create({"kind": "book", "day": "friday", "time": "20:00", "duration": 2})["id"]
+        # Runs Tuesday. Cancelled on Wednesday, it skips Tuesday Dec 22, so the next run is Dec 29.
+        other = self.create({"kind": "book", "day": "monday", "time": "20:00", "duration": 2})["id"]
         reply = self.run_command(bot.schedule_cancel, schedule_id=other)
         self.assertIn("Skipped this week's run", reply.call_args.args[0])
+        self.assertIn("Next run: Tuesday, Dec 29", reply.call_args.args[0])
         self.assertIs(next(r for r in self.rows() if r["id"] == other)["skip_next"], True)
         reply = self.run_command(bot.schedule_remove, schedule_id=sid)
         self.assertEqual(reply.call_args.args[0], f"✅ Schedule **#{sid}** has been removed.")
