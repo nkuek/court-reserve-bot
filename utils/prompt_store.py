@@ -261,6 +261,22 @@ async def _with_signups(p: dict) -> dict:
     return {**p, "signups": [{"name": s["name"], "waitlisted": s["waitlisted"]} for s in _signups(players)]}
 
 
+# How long GET /prompts waits on the sign-up app for one prompt's signups before listing it without them.
+# The sign-up app's own timeout is 20s, longer than the API waits for the bot's loop.
+SIGNUPS_TIMEOUT_S = 5
+
+
+async def _listed(p: dict) -> dict:
+    """p as GET /prompts lists it: a cant_play_menu prompt with fresh signups, or without them when the app fails."""
+    if p["stage"] != "cant_play_menu":
+        return p
+    try:
+        return await asyncio.wait_for(_with_signups(p), SIGNUPS_TIMEOUT_S)
+    except Exception as e:
+        log.warning(f"Could not fetch signups for booker prompt {p['id']}, listing it without them: {e!r}")
+        return p
+
+
 async def list_prompts(include_answered: bool = False) -> list[dict]:
     """Prompts whose session has not passed, oldest first. Prunes past ones from the file."""
     state = _state_now()
@@ -274,15 +290,8 @@ async def list_prompts(include_answered: bool = False) -> list[dict]:
             log.info(f"Pruned {len(past)} past booker prompt(s): {', '.join(past)}")
         kept = [dict(p) for p in state["prompts"].values() if include_answered or p["answer"] is None]
     kept.sort(key=lambda p: p["created_at"])
-    out = []
-    for p in kept:
-        if p["stage"] == "cant_play_menu":
-            try:
-                p = await _with_signups(p)
-            except Exception as e:
-                log.warning(f"Could not fetch signups for booker prompt {p['id']}, listing it without them: {e}")
-        out.append(p)
-    return out
+    # Fetched side by side, so one slow fetch per prompt bounds the whole list.
+    return list(await asyncio.gather(*(_listed(p) for p in kept)))
 
 
 def _check(pid: str, action: str) -> dict:

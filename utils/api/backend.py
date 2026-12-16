@@ -22,6 +22,9 @@ log = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 HOP_TIMEOUT_S = 10
+# A prompt action waits on the sign-up app, whose calls time out at 20s, and a hand-off makes two of them.
+# A shorter hop answers 504 while the change still lands in the app.
+PROMPT_HOP_TIMEOUT_S = 45
 AVAILABILITY_HOP_TIMEOUT_S = 100
 CHECK_SLOTS_TIMEOUT_S = 90
 AVAILABILITY_CACHE_S = 60
@@ -323,7 +326,7 @@ class BotBackend:
 
     def _prompt_call(self, coro):
         try:
-            return self._hop(coro)
+            return self._hop(coro, PROMPT_HOP_TIMEOUT_S)
         except prompt_store.PromptError as e:
             code = e.code if e.code in STATUS else "internal"
             if code == "internal":
