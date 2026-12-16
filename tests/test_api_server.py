@@ -17,7 +17,6 @@ ROUTES = [
     ("GET", "/health"),
     ("GET", "/availability?date=2026-12-18"),
     ("POST", "/book"),
-    ("POST", "/openplay"),
     ("GET", "/tasks"),
     ("POST", "/tasks/abc123/cancel"),
     ("GET", "/prompts"),
@@ -53,10 +52,6 @@ class FakeBackend:
     def book(self, body):
         self.calls.append(("book", body))
         return {"task_id": "t1"}
-
-    def openplay(self, body):
-        self.calls.append(("openplay", body))
-        return {"task_id": "t2"}
 
     def tasks(self, query):
         # Stands in for a hop to the bot's loop that has not come back yet.
@@ -135,7 +130,7 @@ class RoutingTest(ServerCase):
         self.assertEqual(call(srv.port, "GET", "/health")[1]["version"], sha)
 
     def test_unknown_path_and_wrong_method_are_404(self):
-        for method, path in [("GET", "/nope"), ("GET", "/book"), ("POST", "/health"), ("DELETE", "/tasks")]:
+        for method, path in [("GET", "/nope"), ("GET", "/book"), ("POST", "/health"), ("DELETE", "/tasks"), ("POST", "/openplay")]:
             with self.subTest(method=method, path=path):
                 status, out = call(self.port, method, path, {} if method == "POST" else None)
                 self.assertEqual(status, 404)
@@ -143,12 +138,10 @@ class RoutingTest(ServerCase):
 
     def test_routes_reach_the_backend_with_their_arguments(self):
         self.assertEqual(call(self.port, "POST", "/book", {"date": "2026-12-18"}), (200, {"task_id": "t1"}))
-        self.assertEqual(call(self.port, "POST", "/openplay"), (200, {"task_id": "t2"}))
         call(self.port, "GET", "/prompts?all=1")
         call(self.port, "POST", "/prompts/2026-12-20-5C", {"action": "playing"})
         self.assertEqual(self.backend.calls, [
             ("book", {"date": "2026-12-18"}),
-            ("openplay", {}),
             ("prompts", {"all": "1"}),
             ("prompt_action", "2026-12-20-5C", {"action": "playing"}),
         ])

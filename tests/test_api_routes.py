@@ -264,7 +264,6 @@ class QuietWindowTest(RoutesCase):
         self.now = QUIET
         for method, path, body in [
             ("POST", "/book", {"date": "2026-12-18", "time": "21:00", "duration": 2}),
-            ("POST", "/openplay", {}),
             ("GET", "/availability?date=2026-12-18", None),
         ]:
             with self.subTest(path=path):
@@ -275,30 +274,12 @@ class QuietWindowTest(RoutesCase):
         self.assertEqual(self.call("GET", "/tasks")[0], 200)
 
     def test_the_window_ends_at_20_15(self):
+        body = {"date": "2026-12-18", "time": "21:00", "duration": 2}
         self.now = datetime(2026, 12, 16, 20, 15, tzinfo=LOCAL_TZ)
-        self.assertEqual(self.call("POST", "/openplay", {})[0], 200)
+        self.assertEqual(self.call("POST", "/book", body)[0], 200)
         self.now = datetime(2026, 12, 16, 19, 39, tzinfo=LOCAL_TZ)
-        self.assertEqual(self.call("POST", "/openplay", {})[0], 200)
+        self.assertEqual(self.call("POST", "/book", body)[0], 200)
         self.assertEqual(len(self.spawn.calls), 2)
-
-
-class OpenPlayTest(RoutesCase):
-    def test_openplay_launches_open_play_for_the_date(self):
-        for body, want in [({"date": "2026-12-17"}, "+1d"), ({"date": "2026-12-22"}, "+6d"), ({}, "latest"), ({"date": None}, "latest")]:
-            with self.subTest(body=body):
-                status, out = self.call("POST", "/openplay", body)
-                self.assertEqual(status, 200)
-                cmd = self.spawn.calls[-1][0]
-                self.assertEqual(Path(cmd[1]).name, "open_play.py")
-                self.assertEqual(flag(cmd, "--date"), want)
-                self.assertEqual(self.task(out["task_id"])["kind"], "openplay")
-
-    def test_openplay_date_must_be_a_tuesday_or_thursday_within_a_week(self):
-        for day in ("2026-12-16", "2026-12-18", "2026-12-24", "2026-12-15", "tomorrow"):
-            with self.subTest(day=day):
-                status, out = self.call("POST", "/openplay", {"date": day})
-                self.assertEqual((status, out["error"]), (400, "bad_request"))
-        self.assertEqual(self.spawn.calls, [])
 
 
 class TaskEndTest(RoutesCase):
@@ -339,14 +320,13 @@ class TaskEndTest(RoutesCase):
         self.assertEqual(alert.args[2], "two\nthree\nfour")
         self.assertIn("Court Booking", alert.args[1])
 
-    def test_an_open_play_success_names_the_run(self):
-        self.spawn.plan["open_play.py"] = ("Registered\n", 0, False)
-        task_id = self.call("POST", "/openplay", {"date": "2026-12-17"})[1]["task_id"]
-        self.assertEqual(self.finished(task_id)["status"], "done")
+    def test_a_clean_exit_with_no_result_json_names_the_run(self):
+        task = self.run_book("Booked\n", 0)
+        self.assertEqual(task["status"], "done")
         [alert] = self.result_alerts()
         self.assertEqual(alert.args[0], "booking_ok")
-        self.assertIn("Open Play", alert.args[1])
-        self.assertIn("2026-12-17", alert.args[2])
+        self.assertEqual(alert.args[1], "Court Booking succeeded")
+        self.assertIn("2026-12-18 @ 21:00", alert.args[2])
 
 
 class CancelTest(RoutesCase):

@@ -44,7 +44,7 @@ class FinalStatusTest(RegistryCase):
         self.assertFalse(self.reg.is_running("a"))
 
     def test_finish_reports_once(self):
-        self.reg.register("a", "openplay", "Open Play: latest")
+        self.reg.register("a", "book", "Court Booking: latest")
         self.assertEqual(self.reg.finish("a", 1), "failed")
         self.assertIsNone(self.reg.finish("a", 0))
         self.assertEqual(self.reg.get("a")["status"], "failed")

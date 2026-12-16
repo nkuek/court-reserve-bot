@@ -42,23 +42,22 @@ class SaveDebugSnapshotTest(unittest.TestCase):
         self.assertTrue(png.exists())
         self.assertIn("<p>bookings</p>", html.read_text())
 
-    def test_cleanup_prunes_only_files_with_the_callers_prefix(self):
+    def test_cleanup_keeps_only_the_newest_snapshots(self):
         keep = self.module.KEEP_PER_TYPE
+        old = []
         for i in range(keep + 3):
-            old = self.debug_dir / f"openplay_2020_{i:02d}.png"
-            old.write_bytes(b"")
-            os.utime(old, (i, i))
-        other = self.debug_dir / "2020_court.png"
-        other.write_bytes(b"")
-        os.utime(other, (0, 0))
+            path = self.debug_dir / f"2020_{i:02d}_after_save.png"
+            path.write_bytes(b"")
+            os.utime(path, (i, i))
+            old.append(path)
 
         with mock.patch.dict(os.environ, {"HEADLESS": "true", "ENABLE_TRACING": "false"}):
-            png, _ = self.module.save_debug_snapshot("event_not_found", page=self.page, prefix="openplay_")
+            png, _ = self.module.save_debug_snapshot("booking_failed_all_courts", page=self.page)
 
-        self.assertTrue(png.name.startswith("openplay_"))
-        self.assertTrue(other.exists())
-        self.assertEqual(len(list(self.debug_dir.glob("openplay_*.png"))), keep)
         self.assertTrue(png.exists())
+        self.assertEqual(len(list(self.debug_dir.glob("*.png"))), keep)
+        # Three over the limit, plus one more to make room for the new snapshot.
+        self.assertEqual([p.exists() for p in old[:5]], [False, False, False, False, True])
 
 
 if __name__ == "__main__":

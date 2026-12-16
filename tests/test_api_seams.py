@@ -9,12 +9,10 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
 import bot
-from constants import LOCAL_TZ
 from tests.test_api_routes import API_USER, NOON, RoutesCase
 from tests.test_api_server import TOKEN
 from tests.test_api_schedules import ScheduleRoutesCase
@@ -100,17 +98,6 @@ class PromptListTest(RoutesCase):
         self.release.set()
         client.join(10)
         self.assertEqual(answer, {"status": 200})
-
-
-class OpenPlayWindowTest(RoutesCase):
-    """POST /openplay (the API) against what open_play.py accepts."""
-
-    def test_open_play_seven_days_ahead_is_refused_before_a_run_starts(self):
-        # Tuesday noon: next Tuesday is 7 days ahead, and open_play.py refuses any date past 6.
-        self.now = datetime(2026, 12, 15, 12, 0, tzinfo=LOCAL_TZ)
-        status, out = self.call("POST", "/openplay", {"date": "2026-12-22"})
-        self.assertEqual((status, out.get("error")), (400, "bad_request"), out)
-        self.assertEqual(self.spawn.calls, [])
 
 
 class EndedRunTest(ScheduleRoutesCase):

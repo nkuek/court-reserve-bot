@@ -226,22 +226,6 @@ class CreateTest(ScheduleRoutesCase):
         self.create({"kind": "once", "date": "2026-12-22", "time": "12:06", "duration": 2})
         self.assertEqual(self.rows()[0]["run_at"], "2026-12-16T12:01:00")
 
-    def test_openplay_runs_on_its_table_day_at_the_given_time(self):
-        out = self.create({"kind": "openplay", "day": "tuesday", "time": "19:00", "duration": 2, "courts": ["5C"]})
-        [row] = self.rows()
-        self.assertEqual((row["task_type"], row["day_of_week"], row["hour"], row["minute"]), ("openplay", 3, 19, 0))
-        self.assertIsNone(row["params"])
-        self.assertEqual((out["kind"], out["day"], out["time"]), ("openplay", "tuesday", "19:00"))
-        self.assertEqual((out["run_day"], out["run_time"]), ("thursday", "19:00"))
-        self.assertEqual(out["next_run"], "2026-12-17T19:00:00-05:00")
-        self.assertEqual(out["books_for"], "2026-12-22")
-        for key in ("duration", "courts", "private", "date"):
-            self.assertNotIn(key, out)
-
-        thursday = self.create({"kind": "openplay", "day": "thursday", "time": "08:30"})
-        self.assertEqual((thursday["run_day"], thursday["run_time"]), ("saturday", "08:30"))
-        self.assertEqual(thursday["books_for"], "2026-12-24")
-
     def test_several_courts_round_trip_as_a_list_and_run_with_courts(self):
         out = self.create({"kind": "book", "day": "friday", "time": "21:00", "duration": 2, "courts": ["5C", "6a"]})
         self.assertEqual(out["courts"], ["5C", "6A"])
@@ -288,8 +272,7 @@ class CreateTest(ScheduleRoutesCase):
             {"kind": "once", "time": "21:00", "duration": 2},
             {"kind": "once", "date": "2026-12-26", "time": "00:02", "duration": 2},
             {"kind": "once", "date": "2026-12-26", "time": "21:00"},
-            {"kind": "openplay", "day": "monday", "time": "19:00"},
-            {"kind": "openplay", "day": "tuesday"},
+            {"kind": "openplay", "day": "tuesday", "time": "19:00"},
         ]
         for body in bodies:
             with self.subTest(body=body):
@@ -324,14 +307,6 @@ class ManageTest(ScheduleRoutesCase):
         self.assertEqual(status, 200, out)
         self.assertEqual((out["paused"], out["next_run"]), (False, before))
         self.assertTrue(self.rows()[0]["enabled"])
-
-    def test_a_paused_open_play_schedule_still_lists(self):
-        sid = self.create({"kind": "openplay", "day": "tuesday", "time": "19:00"})["id"]
-        self.call("POST", f"/schedules/{sid}/pause")
-        status, out = self.call("GET", "/schedules")
-        self.assertEqual(status, 200, out)
-        row = next(r for r in out if r["id"] == sid)
-        self.assertEqual((row["paused"], row["next_run"], row["books_for"], row["day"]), (True, None, None, "tuesday"))
 
     def test_skip_sets_skip_next(self):
         status, out = self.call("POST", f"/schedules/{self.sid}/skip")
@@ -551,15 +526,10 @@ class DiscordReadBackTest(ScheduleRoutesCase):
         self.assertEqual((listed["courts"], listed["duration"], listed["private"]), (["5C", "6A"], 2.0, False))
         wait_for(lambda: [t for t in self.timers if t["id"] == row["id"]])
 
-    def test_a_discord_openplay_and_a_row_saved_before_the_private_option_read_back(self):
-        self.run_command(bot.schedule_openplay, day=5, time="10:00")
+    def test_a_row_saved_before_the_private_option_reads_back(self):
         legacy = user_store.save_schedule(discord_id=API_USER, task_type="book", day_of_week=4, hour=7, minute=0,
                                           params={"booking_time": "9:00", "duration": 1.5, "court": "Pickleball Court #7A (Bubble B)"})
-        by_kind = {s["kind"]: s for s in self.call("GET", "/schedules")[1]}
-        openplay = by_kind["openplay"]
-        self.assertEqual((openplay["day"], openplay["time"], openplay["run_day"]), ("thursday", "10:00", "saturday"))
-        old = by_kind["book"]
-        self.assertEqual(old["id"], legacy)
+        old = self.listed(legacy)
         self.assertEqual((old["day"], old["time"], old["run_day"], old["run_time"]), ("thursday", "09:00", "friday", "07:00"))
         self.assertEqual((old["courts"], old["private"], old["duration"]), (["7A"], False, 1.5))
 
