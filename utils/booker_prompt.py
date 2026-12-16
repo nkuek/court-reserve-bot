@@ -1,17 +1,17 @@
 """Asks the booker after each booking whether they're playing, and lets them hand off or cancel the court.
 
 Every component's custom id carries what it needs, so the buttons and menus work after a restart.
+Each answer also goes to utils/prompt_store.py, so the HTTP API sees a prompt answered in Discord.
 """
 
 import asyncio
 import logging
-import os
-from datetime import date
 
 import discord
 
 from utils import signup_app
-from utils.roster_loop import run_jobs
+from utils.alerts import send_alert
+from utils.prompt_store import mark_answer, others, record_prompt, run_cancel, run_handoff, when
 
 log = logging.getLogger(__name__)
 
@@ -19,10 +19,6 @@ KEEP = "__keep__"
 CANCEL = "__cancel__"
 # Discord caps a select menu at 25 options. Keeping and cancelling the court take two.
 MAX_PLAYERS = 23
-
-
-def _when(day: str) -> str:
-    return f"{date.fromisoformat(day):%a %-m/%-d}"
 
 
 class PlayingButton(
@@ -47,7 +43,7 @@ class PlayingButton(
         if self.play == "out":
             # A stray tap once removed the booker from a session, so removal waits for a second tap.
             await interaction.response.edit_message(
-                content=f"Take yourself off the sign-up list for {_when(self.day)}?", view=leave_view(self.day, self.court)
+                content=f"Take yourself off the sign-up list for {when(self.day)}?", view=leave_view(self.day, self.court)
             )
             return
         try:
@@ -57,9 +53,9 @@ class PlayingButton(
             await interaction.response.send_message(f"Couldn't update the sign-up app: {e}")
             return
         log.info(f"Booker playing for {self.day}")
-        await interaction.response.edit_message(
-            content=f"You're playing {_when(self.day)}. You're on the sign-up list.", view=prompt_view(self.day, self.court)
-        )
+        text = f"You're playing {when(self.day)}. You're on the sign-up list."
+        mark_answer(self.day, self.court, "playing", message=text)
+        await interaction.response.edit_message(content=text, view=prompt_view(self.day, self.court))
 
 
 class LeaveButton(
@@ -82,17 +78,19 @@ class LeaveButton(
 
     async def callback(self, interaction: discord.Interaction):
         if self.answer == "no":
-            await interaction.response.edit_message(content=f"Nothing changed for {_when(self.day)}.", view=prompt_view(self.day, self.court))
+            await interaction.response.edit_message(content=f"Nothing changed for {when(self.day)}.", view=prompt_view(self.day, self.court))
             return
         try:
             await asyncio.to_thread(signup_app.set_booker_playing, self.day, False, self.court)
-            others = await asyncio.to_thread(_others, self.day, self.court)
+            players = await asyncio.to_thread(others, self.day, self.court)
         except Exception as e:
             log.warning(f"Could not update the booker for {self.day}: {e}")
             await interaction.response.send_message(f"Couldn't update the sign-up app: {e}")
             return
         log.info(f"Booker out for {self.day}")
-        await interaction.response.edit_message(content=_out_text(self.day, self.court, others), view=prompt_view(self.day, self.court, others, menu=True))
+        text = _out_text(self.day, self.court, players)
+        mark_answer(self.day, self.court, None, stage="cant_play_menu", message=text)
+        await interaction.response.edit_message(content=text, view=prompt_view(self.day, self.court, players, menu=True))
 
 
 def leave_view(day: str, court: str) -> discord.ui.View:
@@ -104,7 +102,7 @@ def leave_view(day: str, court: str) -> discord.ui.View:
 
 def _out_text(day: str, court: str, others: list[dict]) -> str:
     choices = "hand court {c} to someone, cancel it, or keep it in your name" if others else "cancel court {c} or keep it in your name. Nobody else has signed up yet, so tap \"I can't play\" again later to hand it off"
-    return f"You're out for {_when(day)} and off the sign-up list. Pick below: {choices.format(c=court)}."
+    return f"You're out for {when(day)} and off the sign-up list. Pick below: {choices.format(c=court)}."
 
 
 class HandoffSelect(
@@ -137,26 +135,22 @@ class HandoffSelect(
         choice = interaction.data["values"][0]
         if choice == CANCEL:
             await interaction.response.edit_message(
-                content=f"Cancel court {self.court} on {_when(self.day)} in CourtReserve? Anyone can book it after that, and it comes off the sign-up app.",
+                content=f"Cancel court {self.court} on {when(self.day)} in CourtReserve? Anyone can book it after that, and it comes off the sign-up app.",
                 view=confirm_view(self.day, self.court),
             )
             return
         if choice == KEEP:
-            await interaction.response.edit_message(
-                content=f"You're out for {_when(self.day)}. Court {self.court} stays in your name.",
-                view=prompt_view(self.day, self.court),
-            )
+            text = f"You're out for {when(self.day)}. Court {self.court} stays in your name."
+            mark_answer(self.day, self.court, "kept", message=text)
+            await interaction.response.edit_message(content=text, view=prompt_view(self.day, self.court))
             return
         await interaction.response.edit_message(
-            content=f"Handing court {self.court} on {_when(self.day)} to {choice} in CourtReserve. This takes a minute.",
+            content=f"Handing court {self.court} on {when(self.day)} to {choice} in CourtReserve. This takes a minute.",
             view=None,
         )
-        try:
-            [result] = await run_jobs([{"action": "transfer", "date": self.day, "court": self.court, "to": choice}])
-        except Exception as e:
-            result = {"status": "error", "error": str(e)}
-        text = await _handoff_outcome(self.day, self.court, choice, result)
-        log.info(f"Hand-off of {self.court} on {self.day} to {choice}: {result.get('status')}")
+        ok, text = await run_handoff(self.day, self.court, choice)
+        if ok:
+            mark_answer(self.day, self.court, "handed_off", message=text)
         await interaction.followup.send(text)
 
 
@@ -180,27 +174,14 @@ class CancelCourtButton(
 
     async def callback(self, interaction: discord.Interaction):
         if self.answer == "no":
-            others = await asyncio.to_thread(_others, self.day, self.court)
-            await interaction.response.edit_message(content=_out_text(self.day, self.court, others), view=prompt_view(self.day, self.court, others, menu=True))
+            players = await asyncio.to_thread(others, self.day, self.court)
+            await interaction.response.edit_message(content=_out_text(self.day, self.court, players), view=prompt_view(self.day, self.court, players, menu=True))
             return
-        when = f"court {self.court} on {_when(self.day)}"
-        await interaction.response.edit_message(content=f"Cancelling {when} in CourtReserve. This takes a minute.", view=None)
-        try:
-            [result] = await run_jobs([{"action": "cancel", "date": self.day, "court": self.court}])
-        except Exception as e:
-            result = {"status": "error", "error": str(e)}
-        log.info(f"Booker cancel of {self.court} on {self.day}: {result.get('status')}")
-        if result.get("status") not in ("cancelled", "not_found"):
-            await interaction.followup.send(f"Couldn't cancel {when}: {result.get('error', 'unknown error')[:300]}. Cancel it in CourtReserve instead.")
-            return
-        try:
-            await asyncio.to_thread(signup_app.remove_court, self.day, self.court)
-            note = "It's off the sign-up app too."
-        except Exception as e:
-            log.warning(f"Could not remove {self.court} on {self.day} from the sign-up app: {e}")
-            note = "Remove it from the sign-up app by hand."
-        done = "Cancelled" if result["status"] == "cancelled" else "Your reservation was already gone for"
-        await interaction.followup.send(f"{done} {when}. {note}")
+        await interaction.response.edit_message(content=f"Cancelling court {self.court} on {when(self.day)} in CourtReserve. This takes a minute.", view=None)
+        ok, text = await run_cancel(self.day, self.court)
+        if ok:
+            mark_answer(self.day, self.court, "cancelled", message=text)
+        await interaction.followup.send(text)
 
 
 def confirm_view(day: str, court: str) -> discord.ui.View:
@@ -208,31 +189,6 @@ def confirm_view(day: str, court: str) -> discord.ui.View:
     view.add_item(CancelCourtButton("yes", day, court))
     view.add_item(CancelCourtButton("no", day, court))
     return view
-
-
-async def _handoff_outcome(day: str, court: str, name: str, result: dict) -> str:
-    when = f"court {court} on {_when(day)}"
-    status = result.get("status")
-    if status == "transferred":
-        if result.get("still_mine"):
-            return f"Handed {when} to {name}. The reservation stays under your account, so the bot keeps managing it."
-        try:
-            await asyncio.to_thread(signup_app.hand_off_court, day, court, name)
-        except Exception as e:
-            log.warning(f"Could not record {name} as the booker of {court} on {day}: {e}")
-        return f"Handed {when} to {name}. The reservation moved to their account, so they manage it from now on."
-    if status == "already_out":
-        return f"You're already off the reservation for {when}."
-    if status == "not_found":
-        return f"Couldn't find your reservation for {when}."
-    if status == "unmatched":
-        return f"Couldn't hand {when} to {name}: {result.get('reason')}. Use Sub in CourtReserve instead."
-    return f"Couldn't hand {when} to {name}: {result.get('error', 'unknown error')[:300]}. Use Sub in CourtReserve instead."
-
-
-def _others(day: str, court: str) -> list[dict]:
-    booker = os.environ.get("SIGNUP_BOOKER_NAME", "").lower()
-    return [p for p in signup_app.players(day, court) if p["name"].lower() != booker]
 
 
 def prompt_view(day: str, court: str, others: list[dict] | None = None, menu: bool = False) -> discord.ui.View:
@@ -244,8 +200,8 @@ def prompt_view(day: str, court: str, others: list[dict] | None = None, menu: bo
     return view
 
 
-async def ask_booker(user: discord.abc.User, result: dict | None) -> None:
-    """DMs the person who booked, after a booking that listed the court in the app."""
+async def ask_booker(user: discord.abc.User | None, result: dict | None) -> None:
+    """Records the prompt and alerts Clawd Office after a booking that listed the court in the app, then DMs the booker when there is one."""
     if not signup_app.is_configured() or not result or not result.get("success") or not result.get("date"):
         return
     # A private booking never reached the app, so there is no sign-up to keep or hand off.
@@ -256,8 +212,22 @@ async def ask_booker(user: discord.abc.User, result: dict | None) -> None:
     if not court:
         return
     try:
+        pid = record_prompt(day, court)["id"]
+        send_alert(
+            "prompt",
+            f"Are you playing {when(day)}?",
+            f"You booked court {court} and you're on the sign-up list. Tap \"I can't play\" to hand it to someone, cancel it, or keep it.",
+            alert_id=f"prompt-{pid}",
+            prompt_id=pid,
+            actions=[{"id": "playing", "label": "I'm playing"}, {"id": "cant_play", "label": "I can't play"}],
+        )
+    except Exception as e:
+        log.error(f"Could not record or alert the booker prompt for {day} court {court}: {e}")
+    if user is None:
+        return
+    try:
         await user.send(
-            f"Are you playing {_when(day)} on court {court}? You're signed up in the sign-up app. "
+            f"Are you playing {when(day)} on court {court}? You're signed up in the sign-up app. "
             "Tap \"I can't play\" to come off the list, then hand the court to someone or cancel it.",
             view=prompt_view(day, court),
         )
