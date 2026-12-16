@@ -151,6 +151,22 @@ class EndedRunTest(ScheduleRoutesCase):
         # This week's run is over. Its timer still owes Nick the result and the booker prompt, then moves to next week.
         self.assert_timer_left_running(timer)
 
+    def run_command(self, command, **kwargs):
+        interaction = mock.Mock()
+        interaction.user.id = API_USER
+        interaction.response.send_message = mock.AsyncMock()
+        with mock.patch.object(bot, "user_exists", return_value=True):
+            self.on_loop(command.callback(interaction, **kwargs))
+        return interaction.response.send_message.call_args.args[0]
+
+    def test_discord_says_an_ended_run_was_not_stopped(self):
+        self.ended_run()
+        reply = self.run_command(bot.schedule_cancel, schedule_id=self.sid)
+        self.assertNotIn("Cancelled running task", reply)
+        self.assertIn("already finished", reply)
+        reply = self.run_command(bot.schedule_remove, schedule_id=self.sid)
+        self.assertEqual(reply, f"✅ Schedule **#{self.sid}** has been removed.")
+
     def test_delete_after_the_script_exits_removes_the_schedule_and_keeps_the_result(self):
         self.ended_run()
         timer = bot._scheduled_tasks[self.sid]
@@ -161,6 +177,36 @@ class EndedRunTest(ScheduleRoutesCase):
         # The 5-minute sweep cancels the timer of each schedule missing from the table.
         self.on_loop(bot.check_schedules.coro())
         self.assert_timer_left_running(timer)
+
+
+class PausedRunTest(ScheduleRoutesCase):
+    """Pause (the schedule routes) while a run is going, then the scheduler's 5-minute sweep."""
+
+    def test_the_sweep_lets_a_paused_schedules_run_finish(self):
+        sid = self.create({"kind": "book", "day": "monday", "time": "20:00", "duration": 3})["id"]
+        fetching = threading.Event()
+
+        async def slow_fetch(uid):
+            fetching.set()
+            await asyncio.Event().wait()
+
+        for p in (mock.patch.object(bot.client, "fetch_user", slow_fetch), mock.patch.object(bot, "run_scheduled_script", mock.AsyncMock())):
+            p.start()
+            self.addCleanup(p.stop)
+        row = dict(next(r for r in self.rows() if r["id"] == sid), discord_id=API_USER)
+
+        async def start_run():
+            bot._scheduled_tasks.pop(sid).cancel()
+            bot._scheduled_tasks[sid] = asyncio.create_task(bot.run_scheduled_task(row))
+            return bot._scheduled_tasks[sid]
+
+        run = asyncio.run_coroutine_threadsafe(start_run(), self.loop).result(5)
+        self.assertTrue(fetching.wait(5))
+        self.assertEqual(self.call("POST", f"/schedules/{sid}/pause")[0], 200)
+        # get_all_schedules leaves paused rows out, so the sweep finds no row for this run.
+        self.on_loop(bot.check_schedules.coro())
+        self.on_loop(asyncio.sleep(0))
+        self.assertEqual((run.cancelling(), run.done()), (0, False))
 
 
 class DiscordCourtReadBackTest(ScheduleRoutesCase):
