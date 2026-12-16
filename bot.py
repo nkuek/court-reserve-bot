@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Discord bot for court booking and open play registration.
+Discord bot for court booking.
 
 Usage:
     python bot.py
@@ -9,7 +9,6 @@ Commands:
     /register - Save your CourtReserve credentials
     /unregister - Delete your saved credentials
     /book time:21:00 duration:2 [date:tomorrow]
-    /openplay [event:Advanced] [date:tomorrow]
     /ping - Check if bot is online
 """
 
@@ -347,10 +346,6 @@ def _flag_value(cmd: list[str], flag: str) -> str | None:
         return None
 
 
-def _task_kind(cmd: list[str]) -> str:
-    return "openplay" if any(part.endswith("open_play.py") for part in cmd) else "book"
-
-
 def send_result_alert(task_id: str, task_name: str, summary: str, cmd: list[str], ok: bool, output: str) -> None:
     """Queue one booking_ok or booking_failed alert for a finished run, with the facts the Discord result embed shows."""
     try:
@@ -537,71 +532,6 @@ async def once_when_autocomplete(
     return choices[:25]
 
 
-def get_openplay_date_options() -> list[tuple[str, str]]:
-    """Generate date options for open play (Tuesdays and Thursdays only)."""
-    today = _eastern_today()
-    options = []
-
-    # Look ahead up to 7 days to find the next Tuesdays/Thursdays
-    for days_ahead in range(8):
-        future = today + timedelta(days=days_ahead)
-        day_of_week = future.weekday()
-
-        # Only include Tuesday (1) and Thursday (3)
-        if day_of_week in (1, 3):
-            date_str = future.strftime("%a %m/%d")
-            day_name = "Tuesday" if day_of_week == 1 else "Thursday"
-
-            if days_ahead == 0:
-                label = f"Today ({date_str})"
-            elif days_ahead == 1:
-                label = f"Tomorrow ({date_str})"
-            else:
-                label = f"{day_name} ({date_str})"
-
-            # Use +Nd format for the value
-            if days_ahead == 0:
-                value = "today"
-            elif days_ahead == 1:
-                value = "tomorrow"
-            else:
-                value = f"+{days_ahead}d"
-
-            options.append((value, label))
-
-    return options
-
-
-async def openplay_date_autocomplete(
-    interaction: discord.Interaction,
-    current: str,
-) -> list[app_commands.Choice[str]]:
-    """Autocomplete for open play dates (Tuesdays and Thursdays only)."""
-    date_options = get_openplay_date_options()
-
-    if not current:
-        return [
-            app_commands.Choice(name=f"{value} — {desc}", value=value)
-            for value, desc in date_options
-        ]
-
-    # Filter by what user typed
-    current_lower = current.lower()
-    matches = [
-        (v, d) for v, d in date_options
-        if current_lower in v.lower() or current_lower in d.lower()
-    ]
-
-    # Allow custom date formats (user might know what they're doing)
-    if not matches:
-        return [app_commands.Choice(name=current, value=current)]
-
-    return [
-        app_commands.Choice(name=f"{value} — {desc}", value=value)
-        for value, desc in matches
-    ][:25]
-
-
 async def court_autocomplete(
     interaction: discord.Interaction,
     current: str,
@@ -705,7 +635,7 @@ async def help_command(interaction: discord.Interaction):
     """Show help information for all commands."""
     embed = discord.Embed(
         title="🏸 Court Booking Bot",
-        description="Book pickleball courts and register for open play via Discord.",
+        description="Book pickleball courts via Discord.",
         color=discord.Color.blue(),
     )
 
@@ -738,16 +668,6 @@ async def help_command(interaction: discord.Interaction):
             "**Optional:** `date`, `court`, `wait_until`, `private`\n"
             "`court` can be a single court or a priority list: `5C,6A,6B`\n"
             "```/book time:21:00 duration:2 court:5C,6A```"
-        ),
-        inline=False,
-    )
-
-    embed.add_field(
-        name="🏓 /openplay",
-        value=(
-            "Register for open play (Tue/Thu only).\n"
-            "Auto-detects Intermediate or Thursday event.\n"
-            "```/openplay date:+3d```"
         ),
         inline=False,
     )
@@ -796,7 +716,6 @@ async def help_command(interaction: discord.Interaction):
     embed.add_field(
         name="🔁 Recurring Schedules",
         value=(
-            "`/schedule openplay` — Auto-register\n"
             "`/schedule book` — Auto-book\n"
             "`/schedule list` — View all\n"
             "`/schedule skip` — Skip next run\n"
@@ -842,7 +761,7 @@ class RegisterModal(discord.ui.Modal, title="CourtReserve Login"):
                     f"Your credentials have been saved securely.\n\n"
                     f"**Email:** {self.email}\n"
                     f"**Password:** {'•' * len(str(self.password))}\n\n"
-                    f"You can now use `/book` and `/openplay` commands!"
+                    f"You can now use `/book`!"
                 ),
                 color=discord.Color.green(),
             )
@@ -900,65 +819,6 @@ async def account(interaction: discord.Interaction):
             "❌ You haven't registered yet.\nUse `/register` to save your CourtReserve credentials.",
             ephemeral=True,
         )
-
-
-def build_openplay_command(email: str, password: str, date: str, wait_until: str | None = None) -> list[str]:
-    """The open_play.py command that the /openplay slash command and the HTTP API both run."""
-    cmd = [
-        get_python_path(),
-        str(get_script_dir() / "open_play.py"),
-        "--date", date,
-        "--email", email,
-        "--password", password,
-    ]
-    if wait_until:
-        cmd.extend(["--wait-until", wait_until])
-    return cmd
-
-
-@tree.command(name="openplay", description="Register for an open play event")
-@app_commands.describe(
-    date="Date to register (Tuesdays and Thursdays only)",
-    wait_until="Wait until this time before starting (e.g., 07:00)",
-)
-@app_commands.autocomplete(date=openplay_date_autocomplete)
-async def openplay(
-    interaction: discord.Interaction,
-    date: str = "latest",
-    wait_until: str | None = None,
-):
-    """Register for an open play event."""
-    # Check for user credentials
-    credentials = get_user_credentials(interaction.user.id)
-    if not credentials:
-        await interaction.response.send_message(
-            "❌ You haven't registered your credentials yet.\n"
-            "Use `/register` to save your CourtReserve login first.",
-            ephemeral=True
-        )
-        return
-
-    email, password = credentials
-    cmd = build_openplay_command(email, password, date, wait_until)
-
-    # Send initial response
-    embed = discord.Embed(
-        title="🏸 Open Play Registration Started",
-        color=discord.Color.blue(),
-        timestamp=datetime.now()
-    )
-    embed.add_field(name="Date", value=date, inline=True)
-
-    if wait_until:
-        embed.add_field(name="Wait Until", value=wait_until, inline=True)
-
-    embed.set_footer(text="Running in background... Results will be sent via DM.")
-
-    await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    # Run the script in background
-    task_desc = f"Open Play: {date}"
-    asyncio.create_task(_run_script(interaction, cmd, "Open Play Registration", task_desc))
 
 
 def convert_to_24h(time_str: str) -> str:
@@ -2107,80 +1967,9 @@ def _booking_day_choices() -> list[app_commands.Choice]:
     return choices
 
 
-# Open play run weekday -> the weekday it registers for. /schedule openplay offers these, and the HTTP API maps through them.
-OPENPLAY_BOOKS = {3: 1, 5: 3}
-
-
-def _openplay_day_choices() -> list[app_commands.Choice]:
-    """Open play day choices with helper text (run day -> registration day)."""
-    # A Thursday run books Tuesday, a Saturday run books Thursday.
-    return [
-        app_commands.Choice(name=f"{DAY_NAMES[run]} (books {DAY_NAMES[play]})", value=run)
-        for run, play in OPENPLAY_BOOKS.items()
-    ]
-
 # Command group for schedule commands
 schedule_group = app_commands.Group(name="schedule", description="Manage recurring scheduled tasks")
 tree.add_command(schedule_group)
-
-
-@schedule_group.command(name="openplay", description="Schedule recurring open play registration")
-@app_commands.describe(
-    day="Day of week to run (Choose Thursday to book for open play on Tuesday, Saturday for Thursday)",
-    time="Time to run (e.g., 19:00 for 7 PM)",
-)
-@app_commands.choices(day=_openplay_day_choices())
-async def schedule_openplay(
-    interaction: discord.Interaction,
-    day: int,
-    time: str,
-):
-    """Schedule a recurring open play registration."""
-    # Check credentials
-    if not user_exists(interaction.user.id):
-        await interaction.response.send_message(
-            "❌ You need to `/register` first.",
-            ephemeral=True,
-        )
-        return
-
-    # Parse time
-    try:
-        parts = time.split(":")
-        hour = int(parts[0])
-        minute = int(parts[1]) if len(parts) > 1 else 0
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise ValueError()
-    except:
-        await interaction.response.send_message(
-            "❌ Invalid time format. Use HH:MM (e.g., 19:00 for 7 PM).",
-            ephemeral=True,
-        )
-        return
-
-    schedule_id = create_schedule(
-        discord_id=interaction.user.id,
-        task_type="openplay",
-        day_of_week=day,
-        hour=hour,
-        minute=minute,
-    )["id"]
-
-    day_name = DAY_NAMES[day]
-    time_12h = f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
-
-    embed = discord.Embed(
-        title="✅ Schedule Created",
-        description=f"Open play registration will run automatically!",
-        color=discord.Color.green(),
-    )
-    embed.add_field(name="Day", value=day_name, inline=True)
-    embed.add_field(name="Time", value=time_12h, inline=True)
-    embed.add_field(name="Schedule ID", value=f"#{schedule_id}", inline=True)
-    embed.set_footer(text="Use /schedule list to view, /schedule remove to delete.")
-
-    await interaction.response.send_message(embed=embed, ephemeral=True)
-    log.info(f"User {interaction.user.id} created schedule #{schedule_id}: openplay on {day_name} at {time}")
 
 
 @schedule_group.command(name="book", description="Schedule recurring court booking")
@@ -2623,7 +2412,7 @@ async def schedule_list(interaction: discord.Interaction):
     if not schedules:
         await interaction.response.send_message(
             "📅 You don't have any scheduled tasks.\n"
-            "Use `/schedule openplay` or `/schedule book` to create one!",
+            "Use `/schedule book` or `/schedule once` to create one!",
             ephemeral=True,
         )
         return
@@ -3271,30 +3060,7 @@ async def _run_scheduled_task(sched: dict):
         log.warning(f"Schedule #{sched['id']}: Could not fetch user {discord_id}")
         user = None
 
-    if task_type == "openplay":
-        # Build open play command
-        cmd = [
-            get_python_path(),
-            str(get_script_dir() / "open_play.py"),
-            "--date", "latest",
-            "--email", email,
-            "--password", password,
-        ]
-
-        # Notify user that scheduled task is starting
-        if user:
-            try:
-                await user.send(
-                    f"🕐 **Scheduled Task Starting** (Schedule #{sched['id']})\n"
-                    f"Running your scheduled open play registration..."
-                )
-            except Exception:
-                pass
-
-        # Run the script
-        await run_scheduled_script(cmd, "Open Play (Scheduled)", discord_id, user, sched["id"])
-
-    elif task_type == "book":
+    if task_type == "book":
         # Get params
         booking_time = params.get("booking_time", "21:00")
         duration = params.get("duration", 2.0)
@@ -3345,7 +3111,7 @@ async def run_scheduled_script(cmd: list[str], task_name: str, discord_id: int, 
         # Track this running process so it can be cancelled
         if schedule_id is not None:
             _running_scheduled[schedule_id] = (process, task_name)
-        task_registry.register(task_id, _task_kind(cmd), task_name, process, schedule_id=schedule_id)
+        task_registry.register(task_id, "book", task_name, process, schedule_id=schedule_id)
 
         output_lines = []
         last_update_time = datetime.now()
@@ -3590,7 +3356,7 @@ async def _run_script(interaction: discord.Interaction, cmd: list[str], task_nam
             running_tasks[user_id] = []
         description = task_desc or task_name
         running_tasks[user_id].append((task_id, process, description))
-        task_registry.register(task_id, _task_kind(cmd), description, process)
+        task_registry.register(task_id, "book", description, process)
 
         # Collect output and send periodic updates
         output_lines = []
@@ -3863,7 +3629,7 @@ _api_runs: set[asyncio.Task] = set()
 
 
 async def start_api_task(cmd: list[str], task_name: str, summary: str, user_id: int) -> str:
-    """Start a booking or open play run for the HTTP API and return its task id without waiting for it."""
+    """Start a booking run for the HTTP API and return its task id without waiting for it."""
     env = os.environ.copy()
     env["HEADLESS"] = "true"
     env["ENABLE_TRACING"] = "true"
@@ -3875,7 +3641,7 @@ async def start_api_task(cmd: list[str], task_name: str, summary: str, user_id: 
         env=env,
     )
     task_id = str(uuid.uuid4())[:8]
-    task_registry.register(task_id, _task_kind(cmd), summary, process)
+    task_registry.register(task_id, "book", summary, process)
     # Listed under the API user too, so Discord's /cancel and the admin views see the run.
     running_tasks.setdefault(user_id, []).append((task_id, process, summary))
     log.info(f"[API] {task_name} task {task_id} started: {masked(cmd)}")
@@ -3912,7 +3678,6 @@ def make_api_backend(loop: asyncio.AbstractEventLoop, discord_id: int) -> BotBac
         # Looked up at call time, so a test that patches get_user_credentials reaches it.
         get_credentials=lambda uid: get_user_credentials(uid),
         build_book_command=build_book_command,
-        build_openplay_command=build_openplay_command,
         start_task=start_api_task,
         courts=COURTS,
         sort_key=sort_courts,
@@ -3927,7 +3692,6 @@ def make_api_backend(loop: asyncio.AbstractEventLoop, discord_id: int) -> BotBac
             remove=remove_schedule,
             # A membership test, so the HTTP thread never iterates the dict while the loop changes it.
             is_running=lambda schedule_id: schedule_id in _running_scheduled,
-            openplay_books=OPENPLAY_BOOKS,
         ),
     )
 

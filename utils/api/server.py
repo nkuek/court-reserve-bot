@@ -24,7 +24,6 @@ DEFAULT_HOST = "0.0.0.0"
 ROUTES = [
     ("GET", re.compile(r"/availability"), "availability"),
     ("POST", re.compile(r"/book"), "book"),
-    ("POST", re.compile(r"/openplay"), "openplay"),
     ("GET", re.compile(r"/tasks"), "tasks"),
     ("POST", re.compile(r"/tasks/([^/]+)/cancel"), "cancel_task"),
     ("GET", re.compile(r"/prompts"), "prompts"),

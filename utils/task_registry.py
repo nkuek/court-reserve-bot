@@ -1,4 +1,4 @@
-"""One table of booking and open play runs, whichever front end started them, for the HTTP API's GET /tasks."""
+"""One table of booking runs, whichever front end started them, for the HTTP API's GET /tasks."""
 
 import asyncio
 import logging
@@ -19,7 +19,7 @@ _ended: list[str] = []
 
 
 def register(task_id: str, kind: str, summary: str, process=None, schedule_id: int | None = None) -> dict:
-    """Add a running task. kind is book or openplay."""
+    """Add a running task. kind is book."""
     task = {"id": task_id, "kind": kind, "status": "running", "started_at": now_eastern().isoformat(), "summary": summary}
     if schedule_id is not None:
         task["schedule_id"] = schedule_id

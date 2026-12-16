@@ -28,8 +28,6 @@ PROMPT_HOP_TIMEOUT_S = 45
 AVAILABILITY_HOP_TIMEOUT_S = 100
 CHECK_SLOTS_TIMEOUT_S = 90
 AVAILABILITY_CACHE_S = 60
-# open_play.py refuses a date past MAX_DAYS_AHEAD.
-OPENPLAY_DAYS_AHEAD = MAX_DAYS_AHEAD
 
 
 def short_court(full_name: str) -> str:
@@ -135,7 +133,6 @@ class BotBackend:
         *,
         get_credentials,
         build_book_command,
-        build_openplay_command,
         start_task,
         courts: list[tuple[str, str]],
         sort_key,
@@ -145,7 +142,6 @@ class BotBackend:
         self.loop, self.discord_id = loop, discord_id
         self.get_credentials = get_credentials
         self.build_book_command = build_book_command
-        self.build_openplay_command = build_openplay_command
         self.start_task = start_task
         self.courts = courts
         self.sort_key = sort_key
@@ -265,7 +261,7 @@ class BotBackend:
             raise ApiError("bad_request", f"{field} must be true or false.")
         return value
 
-    # POST /book and POST /openplay
+    # POST /book
 
     def book(self, body: dict) -> dict:
         day, today = _date_in_window(body.get("date"), MAX_DAYS_AHEAD)
@@ -282,19 +278,6 @@ class BotBackend:
         )
         summary = f"Court Booking: {day.isoformat()} @ {hhmm} (Court: {court_display})"
         return {"task_id": self._hop(self.start_task(cmd, "Court Booking", summary, self.discord_id))}
-
-    def openplay(self, body: dict) -> dict:
-        if body.get("date") is None:
-            date_arg, label = "latest", "latest"
-        else:
-            day, today = _date_in_window(body["date"], OPENPLAY_DAYS_AHEAD)
-            if day.weekday() not in (1, 3):
-                raise ApiError("bad_request", "date must be a Tuesday or a Thursday.")
-            date_arg, label = script_date(day, today), day.isoformat()
-        self._refuse_in_quiet_window()
-        email, password = self._credentials()
-        cmd = self.build_openplay_command(email, password, date_arg)
-        return {"task_id": self._hop(self.start_task(cmd, "Open Play Registration", f"Open Play: {label}", self.discord_id))}
 
     # GET /tasks and POST /tasks/{id}/cancel
 
@@ -337,7 +320,7 @@ class BotBackend:
     # GET /schedules, POST /schedules, POST /schedules/{id}/{action}, and DELETE /schedules/{id}
 
     def _to_api(self, row: dict) -> dict:
-        return sched_map.to_api(row, now_eastern(), self.sched.is_running(row["id"]), self.courts, self.sched.openplay_books)
+        return sched_map.to_api(row, now_eastern(), self.sched.is_running(row["id"]), self.courts)
 
     def _own_row(self, schedule_id: str) -> tuple[int, dict]:
         """The API user's stored row for the id. 404 for an unknown id and for another user's schedule alike."""
@@ -356,10 +339,8 @@ class BotBackend:
             fields = self._weekly_book(body)
         elif kind == "once":
             fields = self._once(body)
-        elif kind == "openplay":
-            fields = self._weekly_openplay(body)
         else:
-            raise ApiError("bad_request", "kind must be book, once, or openplay.")
+            raise ApiError("bad_request", "kind must be book or once.")
         sched = self._hop(_call(self.sched.create, discord_id=self.discord_id, **fields))
         log.info(f"API created {kind} schedule #{sched['id']}: runs day {fields['day_of_week']} at {fields['hour']:02d}:{fields['minute']:02d}, run_at={fields.get('run_at')}, params={fields.get('params')}")
         return self._to_api(self._own_row(str(sched["id"]))[1])
@@ -410,14 +391,6 @@ class BotBackend:
             "run_at": run_at.isoformat(),
             "one_time": True,
         }
-
-    def _weekly_openplay(self, body: dict) -> dict:
-        run_days = {play: run for run, play in self.sched.openplay_books.items()}
-        day = body.get("day")
-        if day not in sched_map.WEEKDAYS or sched_map.WEEKDAYS.index(day) not in run_days:
-            raise ApiError("bad_request", f"day must be one of {', '.join(sched_map.WEEKDAYS[d] for d in sorted(run_days))}.")
-        hour, minute = (int(p) for p in self._time(body).split(":"))
-        return {"task_type": "openplay", "day_of_week": run_days[sched_map.WEEKDAYS.index(day)], "hour": hour, "minute": minute}
 
     def schedule_action(self, schedule_id: str, action: str, body: dict) -> dict:
         sid, row = self._own_row(schedule_id)

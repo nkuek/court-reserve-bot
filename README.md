@@ -1,12 +1,11 @@
 # CourtReserve Booking Bot
 
-Automated booking scripts for CourtReserve using Playwright. Book courts and register for open play events with precise timing.
+Automated booking scripts for CourtReserve using Playwright. Book courts with precise timing.
 
 ## Features
 
 - **Court Booking**: Automatically book pickleball courts with customizable time and duration
 - **Direct API Mode**: Fires HTTP POST requests directly at click time — no browser UI interaction needed during the booking race
-- **Open Play Registration**: Register for open play events
 - **Check Availability**: View available time slots for any date
 - **Date Selection**: Book for today, tomorrow, or up to 6 days in advance
 - **Wait Until**: Schedule scripts to run at a specific time (e.g., when booking windows open)
@@ -117,22 +116,6 @@ python court_booking.py --time 21:00 --duration 2 --parallel --attempts 5
 >
 > Both the CLI and Discord bot default to waiting until 2 minutes before the reservation time. Use `--no-wait` for immediate execution.
 
-### Open Play Registration
-
-```bash
-# Register for open play (clicks immediately)
-python open_play.py
-
-# Register for tomorrow's event
-python open_play.py --date tomorrow
-
-# Wait until 7 AM to click Details (for when registration opens)
-python open_play.py --date tomorrow --click-at 07:00
-
-# Start script early, wait until 7 AM to click
-python open_play.py --date +5d --wait-until 06:55 --click-at 07:00
-```
-
 ### Check Availability
 
 ```bash
@@ -170,10 +153,8 @@ Run bookings via Discord commands instead of the command line.
 | `/check-availability`         | View available slots (with quick-book) |
 | `/book time:21:00 duration:2` | Book a court (court can be `5C,5D,6D`) |
 | `/book ... private:True`      | Book without listing it in the sign-up app or posting to the group |
-| `/openplay`                   | Register for open play             |
 | `/cancel`                     | Cancel a running task              |
 | `/schedule list`              | View your scheduled tasks          |
-| `/schedule openplay`          | Schedule recurring open play       |
 | `/schedule book`              | Schedule recurring court booking (also takes `private:True`) |
 | `/schedule once`              | Schedule a one-time court booking (also takes `private:True`) |
 | `/ping`                       | Check if bot is online             |
@@ -210,8 +191,7 @@ Every request needs `Authorization: Bearer $COURTBOT_API_TOKEN`, or it gets a
 | `GET /health` | `{ok: true, version}`, where `version` is the short git SHA |
 | `GET /availability?date=YYYY-MM-DD` | Open courts by start time. Logs in to CourtReserve, takes up to 90 seconds, and caches each date for 60 seconds |
 | `POST /book` | `{date, time, duration, courts?, private?, wait?}`. Starts a booking and returns `{task_id}` |
-| `POST /openplay` | `{date?}`, a Tuesday or Thursday. Starts an open play sign-up and returns `{task_id}` |
-| `GET /tasks` | Running booking and open play runs from any front end, and the last 20 finished |
+| `GET /tasks` | Running booking runs from any front end, and the last 20 finished |
 | `POST /tasks/{id}/cancel` | Stops a running task and returns it |
 | `GET /prompts` | Unanswered booker prompts. `?all=1` adds answered ones |
 | `POST /prompts/{id}` | `{action, player?}`. Answers a booker prompt and returns its new state |
@@ -224,7 +204,7 @@ Every request needs `Authorization: Bearer $COURTBOT_API_TOKEN`, or it gets a
 | `DELETE /schedules/{id}` | Stops a run in flight and deletes the schedule. Returns `{ok: true}` |
 
 For `book` and `once`, `day`, `date`, and `time` say when the game is played,
-not when the bot runs (open play differs, below). A booking run books the date 6 days ahead (`MAX_DAYS_AHEAD`), so
+not when the bot runs. A booking run books the date 6 days ahead (`MAX_DAYS_AHEAD`), so
 the bot runs 6 days before the game, 5 minutes before the slot. A `book` for
 `{day: "monday", time: "20:00"}` runs every Tuesday at 19:55. The API takes no
 run time, and a `time` before 00:05 is refused, because its run would fall on
@@ -237,18 +217,15 @@ time it was given, and reads back with that `run_time`.
 - `once`: `{date, time, duration, courts?, private?}`. The run is 6 days before
   `date`, and a run moment that has passed is a 400: use `POST /book` for a date
   inside the booking window. The bot deletes a `once` after it runs.
-- `openplay`, weekly: `{day, time}`. `day` is `tuesday` or `thursday`, and
-  `time` is when the registration run starts: on Thursday for a Tuesday game,
-  and on Saturday for a Thursday game.
 
 From 19:40 to 20:15 Eastern, scheduled bookings race for courts, and the bot
 refuses every call that would log in to CourtReserve: `/availability`, `/book`,
-`/openplay`, and the prompt actions `confirm_cancel` and `handoff`. Those get
+and the prompt actions `confirm_cancel` and `handoff`. Those get
 a 409 `quiet_window` with `retry_at`. A cached availability answer is still
 served. Task, schedule, and prompt listing work at all times, and so do the
 schedule changes.
 
-Each finished booking or open play run sends one `booking_ok` or
+Each finished booking run sends one `booking_ok` or
 `booking_failed` [alert](#clawd-office-alerts) to Clawd Office.
 
 ```bash
@@ -276,7 +253,7 @@ What gets sent, by kind:
 - `info`: WhatsApp Post Not Sent, Court Takeover Not Subbed, Sign-up App Not
   Updated, Bot auto-deploy failed, a schedule's one-hour reminder, and a skipped
   scheduled run.
-- `booking_ok` and `booking_failed`: one per finished booking or open play
+- `booking_ok` and `booking_failed`: one per finished booking
   run, whether Discord, a schedule, or the HTTP API started it. A cancelled run
   sends none.
 - `prompt`: the "Are you playing?" question after a booking.
@@ -495,7 +472,7 @@ it would use.
 The job refuses, and retries on the next poll, in three cases:
 
 - Inside the quiet window from `utils/roster_loop.py` (19:40 to 20:15 Eastern).
-- While a `court_booking.py` or `open_play.py` process runs, because a restart kills it.
+- While a `court_booking.py` process runs, because a restart kills it.
 - When the checkout has uncommitted changes.
 
 Each refusal, deploy, and failure adds one line to `logs/autodeploy.log` on the
@@ -528,7 +505,6 @@ host.
 ├── bot.py                    # Discord bot
 ├── constants.py              # Playwright browser setup
 ├── court_booking.py          # Court booking script
-├── open_play.py              # Open play registration
 ├── check_slots.py            # Check availability
 ├── requirements.txt          # Python dependencies
 ├── scripts/

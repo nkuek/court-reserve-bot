@@ -2,7 +2,7 @@
 
 A stored row says when the bot starts a run: day_of_week (0 is Monday), hour, and minute. The API says when
 the game is played. A book run books the date MAX_DAYS_AHEAD days after the run date, and starts
-RUN_LEAD before the slot. An open play run registers for the play day its OPENPLAY_BOOKS entry names.
+RUN_LEAD before the slot.
 """
 
 from dataclasses import dataclass
@@ -32,8 +32,6 @@ class ScheduleOps:
     cancel: Callable[[int, int], Awaitable[dict | None]]
     remove: Callable[[int, int], Awaitable[dict | None]]
     is_running: Callable[[int], bool]
-    # Open play run weekday -> the weekday it registers for.
-    openplay_books: dict[int, int]
 
 
 def run_clock(hour: int, minute: int) -> tuple[int, int]:
@@ -102,7 +100,7 @@ def _hhmm(text: str) -> str:
     return f"{int(hour):02d}:{int(minute):02d}"
 
 
-def to_api(row: dict, now: datetime, running: bool, courts: list[tuple[str, str]], openplay_books: dict[int, int]) -> dict:
+def to_api(row: dict, now: datetime, running: bool, courts: list[tuple[str, str]]) -> dict:
     """The contract's schedule shape for a stored row."""
     nxt = next_run(row, now)
     out = {
@@ -114,12 +112,6 @@ def to_api(row: dict, now: datetime, running: bool, courts: list[tuple[str, str]
         "skip_next": bool(row.get("skip_next")),
         "running": running,
     }
-    if row.get("task_type") == "openplay":
-        # /schedule openplay offers only the table's run days.
-        play = openplay_books[row["day_of_week"]]
-        books_for = (nxt.date() + timedelta(days=(play - nxt.weekday()) % 7)).isoformat() if nxt else None
-        out.update(kind="openplay", day=WEEKDAYS[play], time=out["run_time"], books_for=books_for)
-        return out
     params = row.get("params") or {}
     out.update(
         time=_hhmm(params.get("booking_time", "21:00")),

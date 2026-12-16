@@ -188,8 +188,8 @@ fi
 refusal=""
 if [ "$quiet" = 1 ]; then
   refusal="inside the booking quiet window"
-elif pgrep -f 'court_booking.py|open_play.py' >/dev/null; then
-  refusal="a booking or open play run is active"
+elif pgrep -f 'court_booking.py' >/dev/null; then
+  refusal="a booking run is active"
 elif [ -n "$(git status --porcelain)" ]; then
   refusal="working tree is dirty"
 fi

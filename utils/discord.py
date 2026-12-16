@@ -111,12 +111,6 @@ def notify_failure(error: str):
     send_discord_notification(f"**Error:** {error}", title="Booking Failed", success=False)
 
 
-def notify_open_play_success(event: str, date: str):
-    """Send a success notification for open play registration."""
-    message = f"**Event:** {event}\n**Date:** {date}"
-    send_discord_notification(message, title="Open Play Registration Successful!", success=True)
-
-
 def notify_start(script_name: str, details: str = ""):
     """Send a notification that a script has started."""
     message = f"**Script:** {script_name}"

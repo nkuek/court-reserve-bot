@@ -208,7 +208,7 @@ def save_schedule(
 
     Args:
         discord_id: The user's Discord ID
-        task_type: Type of task ("openplay", "book", etc.)
+        task_type: Type of task ("book")
         day_of_week: 0=Monday, 1=Tuesday, ..., 6=Sunday
         hour: Hour (0-23)
         minute: Minute (0-59)
