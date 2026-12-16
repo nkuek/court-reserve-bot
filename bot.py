@@ -2992,8 +2992,10 @@ async def remove_schedule(discord_id: int, schedule_id: int) -> dict | None:
     if not sched:
         return None
     if _run_ended(schedule_id):
-        # Leave the timer to send the ended run's result. It finds the row gone and stops there.
-        log.info(f"Schedule #{schedule_id}: its run ended, so its result still goes out after the removal")
+        # Leave the timer to send the ended run's result. It finds the row gone and stops there. Untracked,
+        # check_schedules has no timer to cancel for the missing row.
+        _scheduled_tasks.pop(schedule_id, None)
+        log.info(f"Schedule #{schedule_id}: its run ended, so its result goes out after the removal")
     else:
         await _stop_scheduled_run(schedule_id)
         _cancel_pending_timer(schedule_id)
