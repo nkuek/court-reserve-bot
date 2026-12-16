@@ -178,6 +178,58 @@ Run bookings via Discord commands instead of the command line.
 | `/schedule once`              | Schedule a one-time court booking (also takes `private:True`) |
 | `/ping`                       | Check if bot is online             |
 
+## HTTP API
+
+The bot serves a small HTTP API beside the Discord client, so Clawd Office can
+check courts, book, and answer booker prompts. Discord keeps working as before.
+The server runs on its own thread and never blocks the Discord client.
+
+Set these in `.env`:
+
+```bash
+COURTBOT_API_TOKEN=...          # required: clients send it as a bearer token
+COURTBOT_API_PORT=8770          # optional, 8770 by default
+COURTBOT_API_HOST=0.0.0.0       # optional, every interface by default
+COURTBOT_API_DISCORD_ID=...     # optional: the Discord user whose login the API uses
+```
+
+The server stays off while `COURTBOT_API_TOKEN` is unset, and the bot logs one
+line saying so. The API acts as one Discord user: it books with that user's
+saved CourtReserve login. Without `COURTBOT_API_DISCORD_ID`, the bot uses the
+only id in `ADMIN_USER_IDS`. With neither, the server does not start, and the log
+says why. A port already in use also leaves the server off and the bot running.
+
+On the Mac mini, the macOS firewall must allow incoming connections to Python,
+or the LAN cannot reach the port.
+
+Every request needs `Authorization: Bearer $COURTBOT_API_TOKEN`, or it gets a
+401. Bodies and replies are JSON. An error reply is `{error, message}`.
+
+| Route | What it does |
+| ----- | ------------ |
+| `GET /health` | `{ok: true, version}`, where `version` is the short git SHA |
+| `GET /availability?date=YYYY-MM-DD` | Open courts by start time. Logs in to CourtReserve, takes up to 90 seconds, and caches each date for 60 seconds |
+| `POST /book` | `{date, time, duration, courts?, private?, wait?}`. Starts a booking and returns `{task_id}` |
+| `POST /openplay` | `{date?}`, a Tuesday or Thursday. Starts an open play sign-up and returns `{task_id}` |
+| `GET /tasks` | Running booking and open play runs from any front end, and the last 20 finished |
+| `POST /tasks/{id}/cancel` | Stops a running task and returns it |
+| `GET /prompts` | Unanswered booker prompts. `?all=1` adds answered ones |
+| `POST /prompts/{id}` | `{action, player?}`. Answers a booker prompt and returns its new state |
+
+From 19:40 to 20:15 Eastern, scheduled bookings race for courts, and the bot
+refuses every call that would log in to CourtReserve: `/availability`, `/book`,
+`/openplay`, and the prompt actions `confirm_cancel` and `handoff`. Those get
+a 409 `quiet_window` with `retry_at`. A cached availability answer is still
+served. Task and prompt listing work at all times.
+
+Each finished booking or open play run sends one `booking_ok` or
+`booking_failed` [alert](#clawd-office-alerts) to Clawd Office.
+
+```bash
+curl -H "Authorization: Bearer $COURTBOT_API_TOKEN" http://courtbot.local:8770/health
+# {"ok": true, "version": "d68eff8"}
+```
+
 ## Clawd Office alerts
 
 The bot also posts its notices to the Clawd Office board, as alerts on
@@ -196,9 +248,12 @@ What gets sent, by kind:
 - `roster`: Roster Sync Failed and Roster Sync Needs a Hand.
 - `cancel_note`: Court Cancel Failed, Court Cancelled, and Court Needs Cancelling.
 - `info`: WhatsApp Post Not Sent, Court Takeover Not Subbed, Sign-up App Not
-  Updated, and Bot auto-deploy failed.
-- `booking_ok`, `booking_failed`, and `prompt` are reserved for booking results
-  and booker prompts.
+  Updated, Bot auto-deploy failed, a schedule's one-hour reminder, and a skipped
+  scheduled run.
+- `booking_ok` and `booking_failed`: one per finished booking or open play
+  run, whether Discord, a schedule, or the HTTP API started it. A cancelled run
+  sends none.
+- `prompt`: the "Are you playing?" question after a booking.
 
 The bot process queues each alert in `data/alert_outbox.json`, so a queued
 alert survives a restart, and a background thread delivers the queue in order.
@@ -457,6 +512,7 @@ host.
 │   └── client.js             # Linked-device session (Baileys)
 └── utils/
     ├── alerts.py             # Clawd Office alerts, with a retrying outbox
+    ├── api/                  # HTTP API server and its link to the bot
     ├── booking_date.py       # Date selection
     ├── direct_api.py         # Direct HTTP API booking (no browser UI)
     ├── discord.py            # Discord notifications
@@ -464,6 +520,7 @@ host.
     ├── login.py              # Login utility
     ├── poll_dispatcher.py    # Sends queued WhatsApp polls when due
     ├── poll_queue.py         # SQLite queue of pending polls
+    ├── task_registry.py      # Running and recent booking runs, for the API
     ├── user_store.py         # User credential storage
     ├── wait.py               # Wait-until functionality
     └── whatsapp.py           # Poll wording and sidecar client
