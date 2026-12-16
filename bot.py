@@ -2574,7 +2574,7 @@ class ScheduleManageView(discord.ui.View):
             return
 
         schedule_id = self.selected_id
-        cancelled_process = schedule_id in _running_scheduled
+        cancelled_process = _run_in_flight(schedule_id)
 
         if await remove_schedule(self.user_id, schedule_id):
             # Remove from local list and update dropdown
@@ -2704,7 +2704,7 @@ async def schedule_remove(
 ):
     """Remove a scheduled task."""
     user_id = interaction.user.id
-    cancelled_process = schedule_id in _running_scheduled
+    cancelled_process = _run_in_flight(schedule_id)
 
     if await remove_schedule(user_id, schedule_id):
         if cancelled_process:
@@ -2810,7 +2810,8 @@ async def schedule_cancel(
     """Cancel a running scheduled task and skip this week's run."""
     user_id = interaction.user.id
     # Read before the call, which drops the entry when it stops the run.
-    cancelled_process = schedule_id in _running_scheduled
+    ended = _run_ended(schedule_id)
+    cancelled_process = _run_in_flight(schedule_id)
 
     sched = await cancel_schedule(user_id, schedule_id)
     if not sched:
@@ -2830,7 +2831,13 @@ async def schedule_cancel(
             upcoming += timedelta(days=7)
         next_line = f"Next run: {upcoming:%A, %b} {upcoming.day}"
 
-    if cancelled_process:
+    if ended:
+        msg = (
+            f"✅ **This week's run already finished** for schedule **#{schedule_id}**\n"
+            f"Nothing was cancelled.\n"
+            f"{next_line}"
+        )
+    elif cancelled_process:
         msg = (
             f"🛑 **Cancelled running task** for schedule **#{schedule_id}**\n"
             f"This week's {sched['task_type']} has been stopped and skipped.\n"
@@ -2929,6 +2936,12 @@ def _run_ended(schedule_id: int) -> bool:
     """The run's script has exited, and run_scheduled_script is still sending its result and the booker prompt."""
     entry = _running_scheduled.get(schedule_id)
     return entry is not None and entry[0].returncode is not None
+
+
+def _run_in_flight(schedule_id: int) -> bool:
+    """The run's script is still going, so a cancel or delete stops it."""
+    entry = _running_scheduled.get(schedule_id)
+    return entry is not None and entry[0].returncode is None
 
 
 async def _stop_scheduled_run(schedule_id: int) -> bool:
