@@ -373,6 +373,16 @@ class ManageTest(ScheduleRoutesCase):
         self.assertIs(out["skip_next"], False)
         self.assertEqual(self.rows()[0]["last_run"], "2026-12-16")
 
+    def test_cancel_in_the_run_minute_stops_the_starting_run(self):
+        # Runs Wednesday 11:59 and it is Wednesday noon: the timer has woken and is starting the run.
+        sid = self.create({"kind": "book", "day": "tuesday", "time": "12:04", "duration": 2})["id"]
+        timer = bot._scheduled_tasks[sid]
+        status, out = self.call("POST", f"/schedules/{sid}/cancel")
+        self.assertEqual(status, 200, out)
+        row = next(r for r in self.rows() if r["id"] == sid)
+        self.assertEqual((row["skip_next"], row["last_run"]), (False, "2026-12-16"))
+        self.assertTrue(timer.cancelled())
+
     def test_cancel_on_a_paused_schedule_leaves_the_run_after_resume(self):
         self.call("POST", f"/schedules/{self.sid}/pause")
         self.call("POST", f"/schedules/{self.sid}/cancel")
@@ -521,6 +531,9 @@ class DiscordReadBackTest(ScheduleRoutesCase):
         reply = self.run_command(bot.schedule_cancel, schedule_id=other)
         self.assertIn("Skipped this week's run", reply.call_args.args[0])
         self.assertIn("Next run: Tuesday, Dec 29", reply.call_args.args[0])
+        self.run_command(bot.schedule_pause, schedule_id=other)
+        reply = self.run_command(bot.schedule_cancel, schedule_id=other)
+        self.assertIn("It is paused", reply.call_args.args[0])
         self.assertIs(next(r for r in self.rows() if r["id"] == other)["skip_next"], True)
         reply = self.run_command(bot.schedule_remove, schedule_id=sid)
         self.assertEqual(reply.call_args.args[0], f"✅ Schedule **#{sid}** has been removed.")

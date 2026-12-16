@@ -2823,7 +2823,7 @@ async def schedule_cancel(
     if sched.get("one_time"):
         next_line = "This one-time schedule will not run."
     elif (upcoming := next_run_at(sched, now_eastern())) is None:
-        next_line = f"Next run: {DAY_NAMES.get(sched['day_of_week'], 'Unknown')} (next week)"
+        next_line = "It is paused and runs again only after `/schedule resume`."
     else:
         # The timer wakes for the skipped run, so the next real run is a week after it.
         if sched.get("skip_next"):
@@ -2946,14 +2946,21 @@ def _cancel_pending_timer(schedule_id: int) -> None:
 
 
 async def cancel_schedule(discord_id: int, schedule_id: int) -> dict | None:
-    """Skip this week's run: stop it if it is in flight or ran today, and otherwise skip the next one."""
+    """Skip this week's run: stop it if it is due, in flight, or done today, and otherwise skip the next one."""
     sched = _user_schedule(discord_id, schedule_id)
     if not sched:
         return None
-    today_str = now_eastern().strftime("%Y-%m-%d")
+    now = now_eastern()
+    today_str = now.strftime("%Y-%m-%d")
+    # Once its run moment passes, the timer has read skip_next and is starting the run before it
+    # shows in _running_scheduled. Cancelling the timer is what stops that run.
+    if sched.get("one_time"):
+        due_now = datetime.fromisoformat(sched["run_at"]).replace(tzinfo=LOCAL_TZ) <= now
+    else:
+        due_now = now.weekday() == sched["day_of_week"] and (now.hour, now.minute) >= (sched["hour"], sched["minute"])
     stopped = await _stop_scheduled_run(schedule_id)
     # A paused schedule has no run this week, and a skip_next set now would skip the first run after resume.
-    if not stopped and sched["enabled"] and sched["last_run"] != today_str:
+    if not stopped and not due_now and sched["enabled"] and sched["last_run"] != today_str:
         # The pending timer reads skip_next when it wakes, the same as /schedule skip.
         set_schedule_skip_next(discord_id, schedule_id, True)
         log.info(f"User {discord_id} cancelled schedule #{schedule_id}: its next run is skipped")
