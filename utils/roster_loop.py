@@ -17,6 +17,7 @@ from discord.ext import tasks
 
 from constants import LOCAL_TZ
 from utils import signup_app
+from utils.alerts import send_alert
 from utils.discord import send_discord_notification
 
 log = logging.getLogger(__name__)
@@ -122,12 +123,12 @@ async def _record_cancel(state: dict, job: dict, result: dict, now: float) -> No
         entry["failed_at"] = now
         if not entry.get("alerted"):
             entry["alerted"] = True
-            send_discord_notification(
+            msg = (
                 f"**{label}:** {why} Cancelling it in CourtReserve failed.\n"
-                f"{result.get('error', '')[:500]}\nThe bot retries every {RETRY_AFTER_S // 60} minutes. Cancel it by hand if it's urgent.",
-                title="Court Cancel Failed",
-                success=False,
+                f"{result.get('error', '')[:500]}\nThe bot retries every {RETRY_AFTER_S // 60} minutes. Cancel it by hand if it's urgent."
             )
+            send_discord_notification(msg, title="Court Cancel Failed", success=False)
+            send_alert("cancel_note", "Court Cancel Failed", msg.replace("**", ""), alert_id=f"cancel-failed-{job['id']}")
         return
     try:
         await asyncio.to_thread(signup_app.mark_cancelled, job["id"])
@@ -136,7 +137,9 @@ async def _record_cancel(state: dict, job: dict, result: dict, now: float) -> No
         log.warning(f"Could not mark {label} cancelled in the sign-up app: {e}")
     state.pop(job["key"], None)
     if result["status"] == "cancelled":
-        send_discord_notification(f"**{label}:** cancelled in CourtReserve. {why}", title="Court Cancelled")
+        msg = f"**{label}:** cancelled in CourtReserve. {why}"
+        send_discord_notification(msg, title="Court Cancelled")
+        send_alert("cancel_note", "Court Cancelled", msg.replace("**", ""), alert_id=f"cancel-done-{job['id']}")
     else:
         log.info(f"{label} was already gone from CourtReserve")
 
@@ -150,11 +153,9 @@ def _record(state: dict, job: dict, result: dict, now: float) -> None:
         entry.pop("retry_at", None)
         if entry.get("alerted") != fp:
             entry["alerted"] = fp
-            send_discord_notification(
-                f"**{label}:** could not update the CourtReserve players.\n{result.get('error', '')[:500]}\nThe bot retries every {RETRY_AFTER_S // 60} minutes.",
-                title="Roster Sync Failed",
-                success=False,
-            )
+            msg = f"**{label}:** could not update the CourtReserve players.\n{result.get('error', '')[:500]}\nThe bot retries every {RETRY_AFTER_S // 60} minutes."
+            send_discord_notification(msg, title="Roster Sync Failed", success=False)
+            send_alert("roster", "Roster Sync Failed", msg.replace("**", ""), alert_id=f"roster-failed-{job['date']}-{job['court']}-{fp}")
         return
     if result.get("retry_at"):
         # Players outside their booking window become addable at a known time. That's no failure.
@@ -174,12 +175,9 @@ def _record(state: dict, job: dict, result: dict, now: float) -> None:
     if problems and entry.get("alerted") != fp:
         entry["alerted"] = fp
         held = f"\nLeft on the reservation until these are fixed: {', '.join(kept)}" if kept else ""
-        send_discord_notification(
-            f"**{label}:** added what it could. Fix these in CourtReserve or the app's Name list:\n"
-            + "\n".join(f"- {p}" for p in problems) + held,
-            title="Roster Sync Needs a Hand",
-            success=False,
-        )
+        msg = f"**{label}:** added what it could. Fix these in CourtReserve or the app's Name list:\n" + "\n".join(f"- {p}" for p in problems) + held
+        send_discord_notification(msg, title="Roster Sync Needs a Hand", success=False)
+        send_alert("roster", "Roster Sync Needs a Hand", msg.replace("**", ""), alert_id=f"roster-hand-{job['date']}-{job['court']}-{fp}")
 
 
 def _report(job: dict, result: dict) -> None:
@@ -211,11 +209,10 @@ async def sync_rosters():
     cancels, others = due_cancellations(pending, state, booker, time.time())
     for c in others:
         # Another member's reservation sits on their account, so they cancel it.
-        send_discord_notification(
-            f"**Court {c['court']} on {c['date']}:** {_why(c.get('reason', 'short'))} {c['bookedBy']} booked it, so they need to cancel it in CourtReserve.",
-            title="Court Needs Cancelling",
-            success=False,
-        )
+        msg = f"**Court {c['court']} on {c['date']}:** {_why(c.get('reason', 'short'))} {c['bookedBy']} booked it, so they need to cancel it in CourtReserve."
+        send_discord_notification(msg, title="Court Needs Cancelling", success=False)
+        # This fires on each pass until the app marks it handled, and the fixed id keeps the board to one alert.
+        send_alert("cancel_note", "Court Needs Cancelling", msg.replace("**", ""), alert_id=f"cancel-other-{c['id']}")
         try:
             await asyncio.to_thread(signup_app.mark_cancelled, c["id"])
         except Exception as e:
