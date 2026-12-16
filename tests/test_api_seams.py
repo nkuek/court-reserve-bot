@@ -59,7 +59,7 @@ class PromptListTest(RoutesCase):
             return []
 
         self.players.side_effect = hung
-        with mock.patch.object(self.ps, "SIGNUPS_TIMEOUT_S", 0.2, create=True):
+        with mock.patch.object(self.ps, "SIGNUPS_TIMEOUT_S", 0.2, create=True):  # flake-lint: the stub hangs until the test ends, so any limit expires.
             try:
                 status, out = self.call("GET", "/prompts")
             except OSError as e:
