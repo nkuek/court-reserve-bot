@@ -3068,43 +3068,48 @@ async def schedule_next_run(sched: dict):
     if reminder_seconds > 60:  # Only if more than 1 minute until reminder
         await asyncio.sleep(reminder_seconds)
 
-        # Send reminder DM
-        try:
-            user = await client.fetch_user(sched["discord_id"])
-            task_type = sched["task_type"]
-            time_12h = f"{target_hour % 12 or 12}:{target_minute:02d} {'AM' if target_hour < 12 else 'PM'}"
+        # Pause, skip, and removal leave this timer asleep, so read the row again before reminding.
+        current = next((s for s in get_all_schedules() if s["id"] == schedule_id), None)
+        if not current or current.get("skip_next"):
+            log.info(f"Schedule #{schedule_id}: no reminder, since the run is paused, skipped, or removed")
+        else:
+            # Send reminder DM
+            try:
+                user = await client.fetch_user(sched["discord_id"])
+                task_type = sched["task_type"]
+                time_12h = f"{target_hour % 12 or 12}:{target_minute:02d} {'AM' if target_hour < 12 else 'PM'}"
 
-            if task_type == "book":
-                params = sched.get("params") or {}
-                booking_time = params.get("booking_time", "?")
-                reminder_msg = (
-                    f"⏰ **Reminder** (Schedule #{schedule_id})\n"
-                    f"Your scheduled court booking runs in **1 hour**!\n"
-                    f"📅 {day_name} at {time_12h}\n"
-                    f"🎾 Booking for: {_format_12h(booking_time)}\n\n"
-                    f"Use `/schedule cancel` or `/schedule skip` to skip this run."
-                )
-            else:
-                reminder_msg = (
-                    f"⏰ **Reminder** (Schedule #{schedule_id})\n"
-                    f"Your scheduled {task_type} runs in **1 hour**!\n"
-                    f"📅 {day_name} at {time_12h}\n\n"
-                    f"Use `/schedule cancel` or `/schedule skip` to skip this run."
-                )
+                if task_type == "book":
+                    params = sched.get("params") or {}
+                    booking_time = params.get("booking_time", "?")
+                    reminder_msg = (
+                        f"⏰ **Reminder** (Schedule #{schedule_id})\n"
+                        f"Your scheduled court booking runs in **1 hour**!\n"
+                        f"📅 {day_name} at {time_12h}\n"
+                        f"🎾 Booking for: {_format_12h(booking_time)}\n\n"
+                        f"Use `/schedule cancel` or `/schedule skip` to skip this run."
+                    )
+                else:
+                    reminder_msg = (
+                        f"⏰ **Reminder** (Schedule #{schedule_id})\n"
+                        f"Your scheduled {task_type} runs in **1 hour**!\n"
+                        f"📅 {day_name} at {time_12h}\n\n"
+                        f"Use `/schedule cancel` or `/schedule skip` to skip this run."
+                    )
 
-            await user.send(reminder_msg)
-            log.info(f"Schedule #{schedule_id}: Sent 1-hour reminder to user {sched['discord_id']}")
-        except Exception as e:
-            log.warning(f"Schedule #{schedule_id}: Failed to send reminder: {e}")
-        reminder_body = f"It runs {day_name} at {_format_12h(f'{target_hour}:{target_minute:02d}')}."
-        if sched["task_type"] == "book":
-            reminder_body += f" It books a court for {_format_12h((sched.get('params') or {}).get('booking_time', '?'))}."
-        send_alert(
-            "info",
-            f"Scheduled {sched['task_type']} #{schedule_id} runs in 1 hour",
-            reminder_body,
-            alert_id=f"reminder-{schedule_id}-{next_run:%Y%m%d}",
-        )
+                await user.send(reminder_msg)
+                log.info(f"Schedule #{schedule_id}: Sent 1-hour reminder to user {sched['discord_id']}")
+            except Exception as e:
+                log.warning(f"Schedule #{schedule_id}: Failed to send reminder: {e}")
+            reminder_body = f"It runs {day_name} at {_format_12h(f'{target_hour}:{target_minute:02d}')}."
+            if sched["task_type"] == "book":
+                reminder_body += f" It books a court for {_format_12h((sched.get('params') or {}).get('booking_time', '?'))}."
+            send_alert(
+                "info",
+                f"Scheduled {sched['task_type']} #{schedule_id} runs in 1 hour",
+                reminder_body,
+                alert_id=f"reminder-{schedule_id}-{next_run:%Y%m%d}",
+            )
 
         # Wait the remaining hour
         await asyncio.sleep(3600)

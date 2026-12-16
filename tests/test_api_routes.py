@@ -545,7 +545,7 @@ class ScheduleAlertTest(unittest.TestCase):
         with mock.patch.object(bot, "now_eastern", return_value=now), \
              mock.patch("asyncio.sleep", mock.AsyncMock()), \
              mock.patch.object(bot.client, "fetch_user", mock.AsyncMock(return_value=user)), \
-             mock.patch.object(bot, "get_all_schedules", side_effect=[[{**sched, "skip_next": True}], []]), \
+             mock.patch.object(bot, "get_all_schedules", side_effect=[[sched], [{**sched, "skip_next": True}], []]), \
              mock.patch.object(bot, "clear_schedule_skip"), mock.patch.object(bot, "update_schedule_last_run"), \
              mock.patch.object(bot, "send_alert", alerts):
             asyncio.run(bot.schedule_next_run(sched))
