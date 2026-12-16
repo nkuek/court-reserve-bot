@@ -228,11 +228,16 @@ class DiscordClaimTest(BookerPromptCase):
         self.assertEqual(i.response.send_message.await_args_list, [mock.call("The cancel of court 5C is still running. Try again in a minute.")])
         self.assertEqual(self.stored()["answer"], "cancelled")
 
-    def test_an_api_cancel_that_starts_during_im_playing_gets_a_busy_reply_in_discord(self):
+    def tap_during_api_job(self, make_item, before, during, result):
+        """Tap a Discord item, and run the API action during while the tap's sign-up app call is still going.
+
+        Returns the tap's interaction and the stored prompt while the API job still holds its claim.
+        """
+
         async def go():
-            release, _ = self.hold_first_job({"status": "cancelled"})
-            for action in ("cant_play", "cancel"):
-                await self.ps.apply_action(PID, action)
+            release, _ = self.hold_first_job(result)
+            for step in before:
+                await self.ps.apply_action(PID, *step)
             in_call, gate = threading.Event(), threading.Event()
 
             def slow_signup(*args):
@@ -241,13 +246,13 @@ class DiscordClaimTest(BookerPromptCase):
 
             self.set_booker.side_effect = slow_signup
             i = interaction()
-            tap = asyncio.create_task(self.bp.PlayingButton("in", DAY, COURT).callback(i))
+            tap = asyncio.create_task(make_item().callback(i))
             await asyncio.wait({tap, asyncio.create_task(asyncio.to_thread(in_call.wait))}, return_when=asyncio.FIRST_COMPLETED)
             # Frees the waiting thread when the tap ended without a sign-up call.
             in_call.set()
             self.set_booker.side_effect = None
             try:
-                await self.ps.apply_action(PID, "confirm_cancel")
+                await self.ps.apply_action(PID, *during)
             finally:
                 gate.set()
             await tap
@@ -256,9 +261,39 @@ class DiscordClaimTest(BookerPromptCase):
             await self.ps.wait_idle()
             return i, mid_job
 
-        i, mid_job = asyncio.run(go())
+        return asyncio.run(go())
+
+    def test_an_api_cancel_that_starts_during_im_playing_gets_a_busy_reply_in_discord(self):
+        i, mid_job = self.tap_during_api_job(lambda: self.bp.PlayingButton("in", DAY, COURT), [("cant_play",), ("cancel",)], ("confirm_cancel",), {"status": "cancelled"})
         self.assertEqual(i.response.send_message.await_args_list, [mock.call("The cancel of court 5C is still running. Try again in a minute.")])
         self.assertEqual((mid_job["answer"], mid_job["pending_action"]), (None, "cancel"))
+
+    def test_an_api_hand_off_that_starts_during_yes_i_cant_play_gets_a_busy_reply_in_discord(self):
+        i, mid_job = self.tap_during_api_job(
+            lambda: self.bp.LeaveButton("yes", DAY, COURT), [("cant_play",)], ("handoff", "Bo"), {"status": "transferred", "still_mine": True}
+        )
+        self.assertEqual(i.response.send_message.await_args_list, [mock.call("The handoff of court 5C is still running. Try again in a minute.")])
+        self.assertEqual(
+            (mid_job["message"], mid_job["pending_action"]), ("Handing court 5C on Sun 12/20 to Bo Chen in CourtReserve. This takes a minute.", "handoff")
+        )
+
+    def break_the_store(self):
+        """Make every store read fail, as an unreadable data folder would."""
+        self.ps._reset_for_tests()
+        self.path.unlink()
+        self.path.mkdir()
+
+    def test_a_discord_cancel_still_runs_when_the_store_cannot_be_read(self):
+        self.break_the_store()
+        i = self.tap(lambda: self.bp.CancelCourtButton("yes", DAY, COURT))
+        self.assertEqual(self.run_jobs.await_args_list, [mock.call([{"action": "cancel", "date": DAY, "court": COURT}])])
+        i.followup.send.assert_awaited_once_with("Cancelled court 5C on Sun 12/20. It's off the sign-up app too.")
+
+    def test_im_playing_still_answers_when_the_store_cannot_be_read(self):
+        self.break_the_store()
+        i = self.tap(lambda: self.bp.PlayingButton("in", DAY, COURT))
+        self.set_booker.assert_called_once_with(DAY, True, COURT)
+        self.assertEqual(i.response.edit_message.await_args.kwargs["content"], "You're playing Sun 12/20. You're on the sign-up list.")
 
     def test_a_discord_cancel_whose_reply_fails_releases_the_claim(self):
         i = interaction()
