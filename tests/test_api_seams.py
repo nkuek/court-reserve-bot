@@ -7,6 +7,8 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
@@ -14,6 +16,7 @@ from unittest import mock
 import bot
 from constants import LOCAL_TZ
 from tests.test_api_routes import API_USER, NOON, RoutesCase
+from tests.test_api_server import TOKEN
 from tests.test_api_schedules import ScheduleRoutesCase
 from utils import user_store
 
@@ -37,6 +40,8 @@ class PromptListTest(RoutesCase):
             mock.patch.object(prompt_store, "STORE_PATH", Path(tmp.name) / "booker_prompts.json"),
             mock.patch.object(prompt_store, "now_eastern", return_value=NOON),
             mock.patch.object(signup_app, "players", self.players),
+            mock.patch.object(signup_app, "set_booker_playing", mock.Mock()),
+            mock.patch.object(prompt_store, "send_alert", mock.Mock()),
             mock.patch.dict(os.environ, {"SIGNUP_BOOKER_NAME": "Nick"}),
         ):
             p.start()
@@ -63,6 +68,38 @@ class PromptListTest(RoutesCase):
         [prompt] = out
         self.assertEqual((prompt["id"], prompt["stage"]), (PID, "cant_play_menu"))
         self.assertNotIn("signups", prompt)
+
+    def test_an_answer_the_signup_app_takes_long_on_still_reports_its_outcome(self):
+        # The sign-up app's calls time out at 20s. Past the API's usual 10s, the answer must still come back.
+        from utils import signup_app
+
+        self.ps.record_prompt(DAY, COURT)
+        started = threading.Event()
+
+        def slow(*args):
+            started.set()
+            self.release.wait(30)
+
+        signup_app.set_booker_playing.side_effect = slow
+        answer = {}
+
+        def post():
+            req = urllib.request.Request(f"http://127.0.0.1:{self.srv.port}/prompts/{PID}", data=b'{"action": "playing"}',
+                                         method="POST", headers={"Authorization": f"Bearer {TOKEN}"})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    answer["status"] = r.status
+            except urllib.error.HTTPError as e:
+                answer["status"] = e.code
+
+        client = threading.Thread(target=post, daemon=True)
+        client.start()
+        self.assertTrue(started.wait(5))
+        client.join(10.5)
+        self.assertEqual(answer, {}, "the API answered before the sign-up app did")
+        self.release.set()
+        client.join(10)
+        self.assertEqual(answer, {"status": 200})
 
 
 class OpenPlayWindowTest(RoutesCase):
