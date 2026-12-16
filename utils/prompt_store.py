@@ -262,7 +262,7 @@ async def _with_signups(p: dict) -> dict:
 
 
 # How long GET /prompts waits on the sign-up app for one prompt's signups before listing it without them.
-# The sign-up app's own timeout is 20s, longer than the API waits for the bot's loop.
+# The sign-up app's own timeout is 20s, too long to hold up the whole list.
 SIGNUPS_TIMEOUT_S = 5
 
 

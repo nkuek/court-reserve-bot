@@ -2854,8 +2854,8 @@ _scheduled_tasks: dict[int, asyncio.Task] = {}
 # Track currently running scheduled processes: schedule_id -> (process, task_name)
 _running_scheduled: dict[int, tuple[asyncio.subprocess.Process, str]] = {}
 
-# Schedules whose timer has woken and is inside run_scheduled_task. The timer adds the id before its first await
-# after reading skip_next, so cancel can tell a run that is starting from one that has not come due.
+# Schedules whose timer has woken and is inside run_scheduled_task. The timer calls it right after reading
+# skip_next, and it adds the id before its first await, so cancel can tell a starting run from one not yet due.
 _runs_in_progress: set[int] = set()
 
 
