@@ -2932,9 +2932,9 @@ def _run_ended(schedule_id: int) -> bool:
 
 
 async def _stop_scheduled_run(schedule_id: int) -> bool:
-    """Stop the schedule's run in flight, if any, and say whether there was one."""
-    # terminate raises ProcessLookupError on a process that has exited.
-    if schedule_id not in _running_scheduled or _run_ended(schedule_id):
+    """Stop the schedule's run in flight, if any, and say whether there was one. Callers rule out an ended run,
+    because terminate raises ProcessLookupError on a process that has exited."""
+    if schedule_id not in _running_scheduled:
         return False
     process, _ = _running_scheduled[schedule_id]
     process.terminate()
