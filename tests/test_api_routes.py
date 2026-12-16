@@ -163,7 +163,10 @@ class RoutesCase(unittest.TestCase):
         return next((t for t in self.call("GET", "/tasks")[1] if t["id"] == task_id), None)
 
     def finished(self, task_id):
-        return wait_for(lambda: (t := self.task(task_id)) and t["status"] != "running" and not self.reg.is_running(task_id) and t)
+        task = wait_for(lambda: (t := self.task(task_id)) and t["status"] != "running" and not self.reg.is_running(task_id) and t)
+        # The runner sends the alert and asks the booker after the registry records the end, then leaves running_tasks.
+        wait_for(lambda: all(task_id not in [r[0] for r in runs] for runs in list(bot.running_tasks.values())))
+        return task
 
     def result_alerts(self):
         return [c for c in self.alerts.call_args_list if c.args[0] in ("booking_ok", "booking_failed")]

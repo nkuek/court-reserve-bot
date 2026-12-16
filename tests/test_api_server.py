@@ -4,6 +4,7 @@ import json
 import socket
 import subprocess
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -111,6 +112,10 @@ class AuthTest(ServerCase):
         with self.assertLogs("utils.api.server", "INFO") as logs:
             call(self.port, "GET", "/health")
             call(self.port, "GET", "/health", token="wrong-token")
+            # The server thread logs after it sends the reply, so the client can get here first.
+            deadline = time.monotonic() + 5
+            while "GET /health -> 401" not in "\n".join(logs.output) and time.monotonic() < deadline:
+                time.sleep(0.01)  # flake-lint: polls the server thread's log line against a deadline.
         text = "\n".join(logs.output)
         self.assertNotIn(TOKEN, text)
         self.assertNotIn("wrong-token", text)
