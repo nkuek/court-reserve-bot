@@ -354,6 +354,25 @@ class ManageTest(ScheduleRoutesCase):
         wait_for(lambda: [t for t in self.timers if t["id"] == self.sid and t["last_run"] == "2026-12-16"])
         self.assertIsNot(bot._scheduled_tasks[self.sid], first_timer)
 
+    def test_cancel_before_the_run_day_skips_the_coming_run(self):
+        # Wednesday noon, and this schedule runs Tuesday: the run to skip is next Tuesday's.
+        timer = bot._scheduled_tasks[self.sid]
+        status, out = self.call("POST", f"/schedules/{self.sid}/cancel")
+        self.assertEqual(status, 200, out)
+        self.assertIs(out["skip_next"], True)
+        [row] = self.rows()
+        self.assertEqual((row["skip_next"], row["last_run"]), (True, None))
+        # The pending timer stays, and reads skip_next when it wakes.
+        self.assertIs(bot._scheduled_tasks[self.sid], timer)
+        self.assertFalse(timer.cancelled())
+
+    def test_cancel_after_todays_run_leaves_next_week_alone(self):
+        user_store.update_schedule_last_run(self.sid, "2026-12-16")
+        status, out = self.call("POST", f"/schedules/{self.sid}/cancel")
+        self.assertEqual(status, 200, out)
+        self.assertIs(out["skip_next"], False)
+        self.assertEqual(self.rows()[0]["last_run"], "2026-12-16")
+
     def test_cancel_on_a_once_stops_its_run_and_deletes_it(self):
         once = self.create({"kind": "once", "date": "2026-12-26", "time": "21:00", "duration": 2})["id"]
         proc = self.in_flight(once)
@@ -481,6 +500,18 @@ class DiscordReadBackTest(ScheduleRoutesCase):
         reply = self.run_command(bot.schedule_cancel, schedule_id=sid)
         self.assertIn("Cancelled running task", reply.call_args.args[0])
         self.assertEqual(proc.signals, ["terminate"])
+        once = self.create({"kind": "once", "date": "2026-12-26", "time": "21:00", "duration": 2})["id"]
+        self.in_flight(once)
+        reply = self.run_command(bot.schedule_cancel, schedule_id=once)
+        self.assertIn("Cancelled running task", reply.call_args.args[0])
+        # The restarted timer still knows it is one-time, so it deletes the schedule rather than run it weekly.
+        wait_for(lambda: [t for t in self.timers if t["id"] == once and t["last_run"] == "2026-12-16"])
+        restarted = [t for t in self.timers if t["id"] == once][-1]
+        self.assertEqual((bool(restarted["one_time"]), restarted["run_at"]), (True, "2026-12-20T20:55:00"))
+        other = self.create({"kind": "book", "day": "friday", "time": "20:00", "duration": 2})["id"]
+        reply = self.run_command(bot.schedule_cancel, schedule_id=other)
+        self.assertIn("Skipped this week's run", reply.call_args.args[0])
+        self.assertIs(next(r for r in self.rows() if r["id"] == other)["skip_next"], True)
         reply = self.run_command(bot.schedule_remove, schedule_id=sid)
         self.assertEqual(reply.call_args.args[0], f"✅ Schedule **#{sid}** has been removed.")
         reply = self.run_command(bot.schedule_pause, schedule_id=sid)

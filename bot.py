@@ -2937,30 +2937,24 @@ def _cancel_pending_timer(schedule_id: int) -> None:
 
 
 async def cancel_schedule(discord_id: int, schedule_id: int) -> dict | None:
-    """Stop a run in flight, mark today as run so today's run is skipped, and start the timer again."""
+    """Skip this week's run: stop it if it is in flight or ran today, and otherwise skip the next one."""
     sched = _user_schedule(discord_id, schedule_id)
     if not sched:
         return None
-    await _stop_scheduled_run(schedule_id)
-    _cancel_pending_timer(schedule_id)
-
-    # Mark as "ran today" to skip this instance
     today_str = now_eastern().strftime("%Y-%m-%d")
-    update_schedule_last_run(schedule_id, today_str)
+    stopped = await _stop_scheduled_run(schedule_id)
+    if not stopped and sched["last_run"] != today_str:
+        # The pending timer reads skip_next when it wakes, the same as /schedule skip.
+        set_schedule_skip_next(discord_id, schedule_id, True)
+        log.info(f"User {discord_id} cancelled schedule #{schedule_id}: its next run is skipped")
+        return _user_schedule(discord_id, schedule_id)
 
-    # Reschedule for next week
-    sched_data = {
-        "id": schedule_id,
-        "discord_id": discord_id,
-        "task_type": sched["task_type"],
-        "day_of_week": sched["day_of_week"],
-        "hour": sched["hour"],
-        "minute": sched["minute"],
-        "last_run": today_str,
-        "params": sched.get("params"),
-    }
+    _cancel_pending_timer(schedule_id)
+    update_schedule_last_run(schedule_id, today_str)
+    # Restart from the stored row, so a one-time schedule keeps its run_at and the timer deletes it.
+    sched_data = dict(sched, discord_id=discord_id, last_run=today_str)
     _scheduled_tasks[schedule_id] = asyncio.create_task(schedule_next_run(sched_data))
-    log.info(f"User {discord_id} skipped schedule #{schedule_id} for this week")
+    log.info(f"User {discord_id} cancelled schedule #{schedule_id}: today's run is {'stopped' if stopped else 'done'}, the next is next week")
     return _user_schedule(discord_id, schedule_id)
 
 
