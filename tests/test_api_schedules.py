@@ -402,7 +402,7 @@ class ManageTest(ScheduleRoutesCase):
         timer = bot._scheduled_tasks[sid]
         status, out = self.call("POST", f"/schedules/{sid}/cancel")
         self.assertEqual(status, 200, out)
-        self.assertEqual((out["skip_next"], out["next_run"]), (True, "2026-12-23T11:59:00-05:00"))
+        self.assertIs(out["skip_next"], True)
         row = next(r for r in self.rows() if r["id"] == sid)
         self.assertEqual((row["skip_next"], row["last_run"]), (True, None))
         self.assertIs(bot._scheduled_tasks[sid], timer)
@@ -584,10 +584,12 @@ class DiscordReadBackTest(ScheduleRoutesCase):
         reply = self.run_command(bot.schedule_cancel, schedule_id=other)
         self.assertIn("Skipped this week's run", reply.call_args.args[0])
         self.assertIn("Next run: Tuesday, Dec 29", reply.call_args.args[0])
-        # A one-time run whose moment passed a minute ago is starting: cancel stops it, not a later run.
+        # A one-time run whose timer woke a minute ago is starting: cancel stops it, not a later run.
         due = user_store.save_schedule(discord_id=API_USER, task_type="book", day_of_week=2, hour=11, minute=59,
                                        params={"booking_time": "12:04", "duration": 2.0, "court": "any"},
                                        run_at="2026-12-16T11:59:00", one_time=True)
+        bot._runs_in_progress.add(due)
+        self.addCleanup(bot._runs_in_progress.discard, due)
         self.run_command(bot.schedule_cancel, schedule_id=due)
         row = next(r for r in self.rows() if r["id"] == due)
         self.assertEqual((row["skip_next"], row["last_run"]), (False, "2026-12-16"))

@@ -2854,6 +2854,10 @@ _scheduled_tasks: dict[int, asyncio.Task] = {}
 # Track currently running scheduled processes: schedule_id -> (process, task_name)
 _running_scheduled: dict[int, tuple[asyncio.subprocess.Process, str]] = {}
 
+# Schedules whose timer has woken and is inside run_scheduled_task. The timer adds the id before its first await
+# after reading skip_next, so cancel can tell a run that is starting from one that has not come due.
+_runs_in_progress: set[int] = set()
+
 
 # Schedule operations. The /schedule commands, the list view's buttons, and the HTTP API all call these on
 # the bot's loop. Each returns the stored schedule, or None when the id is not the user's.
@@ -2921,9 +2925,16 @@ def skip_schedule(discord_id: int, schedule_id: int) -> dict | None:
     return _user_schedule(discord_id, schedule_id)
 
 
+def _run_ended(schedule_id: int) -> bool:
+    """The run's script has exited, and run_scheduled_script is still sending its result and the booker prompt."""
+    entry = _running_scheduled.get(schedule_id)
+    return entry is not None and entry[0].returncode is not None
+
+
 async def _stop_scheduled_run(schedule_id: int) -> bool:
     """Stop the schedule's run in flight, if any, and say whether there was one."""
-    if schedule_id not in _running_scheduled:
+    # terminate raises ProcessLookupError on a process that has exited.
+    if schedule_id not in _running_scheduled or _run_ended(schedule_id):
         return False
     process, _ = _running_scheduled[schedule_id]
     process.terminate()
@@ -2946,21 +2957,21 @@ def _cancel_pending_timer(schedule_id: int) -> None:
 
 
 async def cancel_schedule(discord_id: int, schedule_id: int) -> dict | None:
-    """Skip this week's run: stop it if it is due, in flight, or done today, and otherwise skip the next one."""
+    """Skip this week's run: stop it if it is starting or in flight, leave it if it ended or ran today, and otherwise skip the next one."""
     sched = _user_schedule(discord_id, schedule_id)
     if not sched:
         return None
-    now = now_eastern()
-    today_str = now.strftime("%Y-%m-%d")
-    # Once its run moment passes, the timer has read skip_next and is starting the run before it
-    # shows in _running_scheduled. Cancelling the timer is what stops that run.
-    if sched.get("one_time"):
-        due_now = datetime.fromisoformat(sched["run_at"]).replace(tzinfo=LOCAL_TZ) <= now
-    else:
-        due_now = now.weekday() == sched["day_of_week"] and (now.hour, now.minute) >= (sched["hour"], sched["minute"])
+    today_str = now_eastern().strftime("%Y-%m-%d")
+    if _run_ended(schedule_id):
+        # This week's run is over. Its timer sends the result, then records the run and waits for next week.
+        log.info(f"User {discord_id} cancelled schedule #{schedule_id} after its run ended: nothing to stop")
+        return sched
     stopped = await _stop_scheduled_run(schedule_id)
+    # A woken timer has read skip_next and may be starting the run before it shows in _running_scheduled.
+    # Cancelling the timer is what stops that run.
+    starting = schedule_id in _runs_in_progress
     # A paused schedule has no run this week, and a skip_next set now would skip the first run after resume.
-    if not stopped and not due_now and sched["enabled"] and sched["last_run"] != today_str:
+    if not stopped and not starting and sched["enabled"] and sched["last_run"] != today_str:
         # The pending timer reads skip_next when it wakes, the same as /schedule skip.
         set_schedule_skip_next(discord_id, schedule_id, True)
         log.info(f"User {discord_id} cancelled schedule #{schedule_id}: its next run is skipped")
@@ -2980,8 +2991,12 @@ async def remove_schedule(discord_id: int, schedule_id: int) -> dict | None:
     sched = _user_schedule(discord_id, schedule_id)
     if not sched:
         return None
-    await _stop_scheduled_run(schedule_id)
-    _cancel_pending_timer(schedule_id)
+    if _run_ended(schedule_id):
+        # Leave the timer to send the ended run's result. It finds the row gone and stops there.
+        log.info(f"Schedule #{schedule_id}: its run ended, so its result still goes out after the removal")
+    else:
+        await _stop_scheduled_run(schedule_id)
+        _cancel_pending_timer(schedule_id)
     if not delete_schedule(discord_id, schedule_id):
         return None
     log.info(f"User {discord_id} removed schedule #{schedule_id}")
@@ -3202,6 +3217,14 @@ async def before_check_schedules():
 
 async def run_scheduled_task(sched: dict):
     """Run a scheduled task."""
+    _runs_in_progress.add(sched["id"])
+    try:
+        await _run_scheduled_task(sched)
+    finally:
+        _runs_in_progress.discard(sched["id"])
+
+
+async def _run_scheduled_task(sched: dict):
     discord_id = sched["discord_id"]
     task_type = sched["task_type"]
     params = sched.get("params") or {}
