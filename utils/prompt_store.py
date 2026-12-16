@@ -16,6 +16,8 @@ cancel_note alert goes out. Success sets stage playing and answer cancelled or h
 returns the stage to cant_play_menu and leaves the answer as it was.
 
 Any action while pending_action is set raises busy. An action the stage does not allow raises bad_request.
+Discord's buttons share the claim: its cancel and hand-off take it through run_from_discord, and its other
+answers check busy_text first.
 """
 
 import asyncio
@@ -24,6 +26,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime
 from pathlib import Path
 
@@ -294,13 +297,29 @@ async def list_prompts(include_answered: bool = False) -> list[dict]:
     return list(await asyncio.gather(*(_listed(p) for p in kept)))
 
 
+def _busy_text(p: dict) -> str:
+    return f"The {p['pending_action']} of court {p['court']} is still running. Try again in a minute."
+
+
+def busy_text(day: str, court: str) -> str | None:
+    """The busy sentence while a cancel or hand-off holds the court's prompt, else None. Never raises."""
+    try:
+        _state_now()
+        with _lock:
+            p = _state["prompts"].get(_id_for(day, court))
+            return _busy_text(p) if p is not None and p.get("pending_action") else None
+    except Exception as e:
+        log.error(f"Could not read the booker prompt for {day} court {court}: {e}")
+        return None
+
+
 def _check(pid: str, action: str) -> dict:
     """Raise unless the action may run on the prompt now. No await, so callers can act on the answer atomically."""
     p = _state["prompts"].get(pid)
     if p is None:
         raise PromptError("not_found", f"No booker prompt {pid}.")
     if p.get("pending_action"):
-        raise PromptError("busy", f"The {p['pending_action']} of court {p['court']} is still running. Try again in a minute.")
+        raise PromptError("busy", _busy_text(p))
     if p["stage"] not in ALLOWED_FROM[action]:
         raise PromptError("bad_request", f"{action} is not allowed at stage {p['stage']}.")
     return p
@@ -402,7 +421,7 @@ async def _start_job(pid: str, action: str, day: str, court: str, name: str | No
     return saved
 
 
-async def _finish_job(pid: str, action: str, day: str, court: str, name: str | None, started: int) -> None:
+async def _finish_job(pid: str, action: str, day: str, court: str, name: str | None, started: int) -> tuple[bool, str]:
     what = "cancel" if action == "cancel" else "hand-off"
     ok, text = False, f"The {what} of court {court} on {when(day)} stopped before it finished, so check CourtReserve."
     try:
@@ -423,6 +442,52 @@ async def _finish_job(pid: str, action: str, day: str, court: str, name: str | N
         # In the finally too, so a job cut off by shutdown still tells Nick to check CourtReserve.
         log.info(f"Booker prompt {pid}: {action} {'succeeded' if ok else 'failed'}")
         _alert_outcome(pid, action, day, court, text, str(started))
+    return ok, text
+
+
+def _claim_for_discord(day: str, court: str, action: str) -> str:
+    """Claim the court's prompt for a job tapped in Discord and return its id. Raises busy while another job holds it.
+
+    A store failure only logs, so a broken file never stops the job, as mark_answer never raises.
+    """
+    pid = _id_for(day, court)
+    try:
+        _state_now()
+        with _lock:
+            p = _state["prompts"].get(pid)
+            if p is not None and p.get("pending_action"):
+                raise PromptError("busy", _busy_text(p))
+            if p is not None:
+                p["pending_action"] = action
+                _write_locked()
+    except PromptError:
+        raise
+    except Exception as e:
+        log.error(f"Could not claim booker prompt {pid} for the Discord {action}: {e}")
+    return pid
+
+
+async def run_from_discord(day: str, court: str, action: str, name: str | None, announce: Callable[[], Awaitable]) -> tuple[bool, str]:
+    """Run a cancel or hand-off tapped in Discord under the prompt's claim, as API jobs run. Returns (succeeded, sentence).
+
+    Raises PromptError busy, before announce runs, while another job holds the prompt. announce tells the booker the
+    job started. The job then clears the claim, saves the outcome, and sends the cancel_note alert.
+    """
+    pid = _claim_for_discord(day, court, action)
+    started = int(time.time())
+    try:
+        await announce()
+    except BaseException:
+        # No job starts, so the claim must go too.
+        log.warning(f"Booker prompt {pid}: could not tell Discord the {action} started, and it never ran")
+        try:
+            if pid in _state["prompts"]:
+                _save(pid, pending_action=None)
+        except Exception as e:
+            log.error(f"Booker prompt {pid}: could not clear the {action} claim: {e}")
+        raise
+    log.info(f"Booker prompt {pid}: started the Discord {action} job")
+    return await _finish_job(pid, action, day, court, name, started)
 
 
 async def wait_idle() -> None:
