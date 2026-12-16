@@ -355,6 +355,27 @@ class ManageTest(ScheduleRoutesCase):
         wait_for(lambda: [t for t in self.timers if t["id"] == self.sid and t["last_run"] == "2026-12-16"])
         self.assertIsNot(bot._scheduled_tasks[self.sid], first_timer)
 
+    def test_cancel_and_delete_record_the_stopped_run_as_cancelled(self):
+        self.spawn.plan["court_booking.py"] = ("", 0, True)
+        for p in (mock.patch.object(bot.client, "fetch_user", mock.AsyncMock(return_value=None)),):
+            p.start()
+            self.addCleanup(p.stop)
+        other = self.create({"kind": "book", "day": "friday", "time": "18:00", "duration": 2})["id"]
+        for sid, method, path in ((self.sid, "POST", f"/schedules/{self.sid}/cancel"), (other, "DELETE", f"/schedules/{other}")):
+            row = dict(next(r for r in self.rows() if r["id"] == sid), discord_id=API_USER)
+
+            async def start_run():
+                bot._scheduled_tasks.pop(sid).cancel()
+                bot._scheduled_tasks[sid] = asyncio.create_task(bot.run_scheduled_task(row))
+
+            asyncio.run_coroutine_threadsafe(start_run(), self.loop).result(5)
+            wait_for(lambda: sid in bot._running_scheduled)
+            status, out = self.call(method, path)
+            self.assertEqual(status, 200, out)
+            [task] = [t for t in self.reg.list_tasks() if t.get("schedule_id") == sid]
+            wait_for(lambda: self.reg.get(task["id"])["status"] != "running")
+            self.assertEqual(self.reg.get(task["id"])["status"], "cancelled")
+
     def test_cancel_before_the_run_day_skips_the_coming_run(self):
         # Wednesday noon, and this schedule runs Tuesday: the run to skip is next Tuesday's.
         timer = bot._scheduled_tasks[self.sid]

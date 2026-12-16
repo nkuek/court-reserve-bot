@@ -3491,6 +3491,11 @@ async def run_scheduled_script(cmd: list[str], task_name: str, discord_id: int, 
                 schedule_id=schedule_id,
             )
 
+    except asyncio.CancelledError:
+        # A schedule cancel or delete stops the process, then cancels this task while it waits.
+        # Record the end here, or GET /tasks lists the run as running until the bot restarts.
+        _finish_task(task_id, task_name, cmd, None, "", cancelled=True)
+        raise
     except Exception as e:
         log.error(f"Error running scheduled script: {e}")
         _finish_task(task_id, task_name, cmd, None, f"Bot error: {e}")
