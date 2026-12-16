@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 
 from discord.ext import tasks
 
+from utils import alerts
+from utils.alerts import send_alert
 from utils.discord import send_discord_notification
 from utils.poll_queue import due_polls, mark_attempt, mark_failed, mark_sent
 from utils import signup_app
@@ -38,11 +40,9 @@ async def dispatch_due_polls():
         if now - poll["send_at"] > GIVE_UP_AFTER:
             mark_failed(poll["id"], now)
             log.error(f"Giving up on WhatsApp {poll['kind']} \"{question}\" after {poll['attempts']} attempts")
-            send_discord_notification(
-                f"**Post:** {question}\nCould not send it for a day. Post it by hand.",
-                title="WhatsApp Post Not Sent",
-                success=False,
-            )
+            msg = f"**Post:** {question}\nCould not send it for a day. Post it by hand."
+            send_discord_notification(msg, title="WhatsApp Post Not Sent", success=False)
+            send_alert("info", "WhatsApp Post Not Sent", msg.replace("**", ""), alert_id=f"whatsapp-unsent-{poll['id']}")
             continue
         try:
             if poll["kind"] == "signup":
@@ -113,6 +113,8 @@ async def sync_group_members():
 
 
 def start_poll_dispatcher() -> None:
+    # Runs at bot startup, so alerts a deploy restart left queued go out without waiting for a new one.
+    alerts.start()
     if not is_configured():
         log.info("WHATSAPP_GROUP_JID not set, poll dispatcher disabled")
         return

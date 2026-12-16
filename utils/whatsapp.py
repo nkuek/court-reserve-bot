@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from constants import LOCAL_TZ
 from utils import signup_app
+from utils.alerts import send_alert_now
 from utils.discord import send_discord_notification
 from utils.poll_queue import enqueue_post
 
@@ -69,11 +70,10 @@ def queue_booking_post(
         log.info(f"Listed court {court} on {start:%a %m/%d} in the sign-up app")
     except Exception as e:
         log.warning(f"Failed to list court {court} in the sign-up app: {e}")
-        send_discord_notification(
-            f"**Court:** {court} on {start:%a %m/%d}\nCould not reach the sign-up app. Add it there by hand.",
-            title="Sign-up App Not Updated",
-            success=False,
-        )
+        msg = f"**Court:** {court} on {start:%a %m/%d}\nCould not reach the sign-up app. Add it there by hand."
+        send_discord_notification(msg, title="Sign-up App Not Updated", success=False)
+        # This runs in the court_booking.py subprocess, which exits before a queued alert could send.
+        send_alert_now("info", "Sign-up App Not Updated", msg.replace("**", ""), alert_id=f"signup-unlisted-{start:%Y-%m-%d}-{court}")
         return
     if not is_configured():
         log.info("WHATSAPP_GROUP_JID not set, skipping the group post")

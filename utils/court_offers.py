@@ -17,6 +17,7 @@ from discord.ext import tasks
 
 from constants import LOCAL_TZ
 from utils import signup_app
+from utils.alerts import send_alert
 from utils.discord import send_discord_notification
 from utils.roster_loop import run_jobs
 from utils.whatsapp import group_messages, send_message
@@ -174,11 +175,9 @@ async def _sub(key: str, sub: dict) -> None:
         why = {"not_found": "No reservation for it under the bot's account.", "already_out": "The bot's account is already off the reservation."}.get(
             status, result.get("reason") or result.get("error", "unknown error")[:300]
         )
-        send_discord_notification(
-            f"**{label}:** {sub['name']} took it over from the group, but the CourtReserve sub to {to} failed.\n{why}\nSub them by hand.",
-            title="Court Takeover Not Subbed",
-            success=False,
-        )
+        msg = f"**{label}:** {sub['name']} took it over from the group, but the CourtReserve sub to {to} failed.\n{why}\nSub them by hand."
+        send_discord_notification(msg, title="Court Takeover Not Subbed", success=False)
+        send_alert("info", "Court Takeover Not Subbed", msg.replace("**", ""), alert_id=f"takeover-unsubbed-{sub['date']}-{sub['court']}")
     async with _lock:
         state = _load_state()
         state["subs"].pop(key, None)
