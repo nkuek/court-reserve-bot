@@ -46,17 +46,18 @@ def _payload(alert: dict) -> dict:
 
 def _post(payload: dict) -> int:
     """POST one alert and return the final HTTP status, or 0 when the board could not be reached."""
-    req = urllib.request.Request(
-        os.environ["CLAWD_OFFICE_URL"].rstrip("/") + "/api/court/alerts",
-        data=json.dumps(payload).encode(),
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {os.environ['CLAWD_OFFICE_COURT_TOKEN']}",
-            "Content-Type": "application/json",
-            "User-Agent": "court-reserve-bot",
-        },
-    )
     try:
+        # Built inside the try: a URL with no scheme raises here, and that must not end the sender thread.
+        req = urllib.request.Request(
+            os.environ["CLAWD_OFFICE_URL"].rstrip("/") + "/api/court/alerts",
+            data=json.dumps(payload).encode(),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {os.environ['CLAWD_OFFICE_COURT_TOKEN']}",
+                "Content-Type": "application/json",
+                "User-Agent": "court-reserve-bot",
+            },
+        )
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
             return resp.status
     except urllib.error.HTTPError as e:

@@ -146,6 +146,14 @@ class AlertsTest(unittest.TestCase):
         self.settle_behind(late_board)
         self.assertEqual(late_board.ids().count("late"), 1)
 
+    def test_url_without_a_scheme_keeps_the_alert_until_the_url_is_fixed(self):
+        with mock.patch.dict(os.environ, {"CLAWD_OFFICE_URL": "boardmac.local"}):
+            with mock.patch.object(urllib.request, "Request", wraps=urllib.request.Request) as built:
+                self.alerts.send_alert("info", "T", "b", alert_id="no-scheme")
+                self.assertTrue(wait_for(lambda: built.call_count >= 2))
+            self.assertFalse(self.alerts.send_alert_now("info", "T", "b"))
+        self.assertTrue(self.arrived("no-scheme"))
+
     def test_nothing_is_queued_when_alerts_are_off(self):
         for env in ({"CLAWD_OFFICE_URL": ""}, {"CLAWD_OFFICE_COURT_TOKEN": ""}):
             with mock.patch.dict(os.environ, env):
