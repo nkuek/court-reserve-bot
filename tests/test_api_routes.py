@@ -146,6 +146,8 @@ class RoutesCase(unittest.TestCase):
             mock.patch("asyncio.create_subprocess_exec", self.spawn),
             mock.patch.object(bot, "send_alert", self.alerts),
             mock.patch.object(bot, "ask_booker", self.ask_booker),
+            # A failed Discord run posts its log to a public paste site.
+            mock.patch.object(bot, "upload_log_to_paste", mock.AsyncMock(return_value=None)),
             mock.patch.object(bot, "get_user_credentials", side_effect=lambda uid: self.creds if uid == API_USER else None),
             mock.patch.object(backend, "now_eastern", side_effect=lambda: self.now),
         ):
@@ -485,6 +487,20 @@ class PromptTest(RoutesCase):
 
 
 class DiscordRunTest(RoutesCase):
+    def test_a_slash_command_run_is_listed_and_alerts_once(self):
+        self.spawn.plan["court_booking.py"] = (NOT_BOOKED, 1, False)
+        cmd = [bot.get_python_path(), str(bot.get_script_dir() / "court_booking.py"), "--time", "21:00", "--duration", "2"]
+        user = mock.MagicMock(id=42, mention="<@42>")
+        user.send = mock.AsyncMock()
+        interaction = mock.MagicMock(user=user)
+        interaction.followup.send = mock.AsyncMock()
+        asyncio.run_coroutine_threadsafe(bot._run_script(interaction, cmd, "Court Booking", "Court Booking: Fri 12/18"), self.loop).result(15)
+        [task] = self.call("GET", "/tasks")[1]
+        self.assertEqual((task["kind"], task["summary"], task["status"]), ("book", "Court Booking: Fri 12/18", "failed"))
+        [alert] = self.result_alerts()
+        self.assertEqual(alert.args[0], "booking_failed")
+        self.assertEqual(alert.kwargs["alert_id"], f"task-{task['id']}")
+
     def test_a_scheduled_run_is_listed_with_its_schedule_and_alerts_once(self):
         self.spawn.plan["court_booking.py"] = (NOT_BOOKED, 1, False)
         cmd = [bot.get_python_path(), str(bot.get_script_dir() / "court_booking.py"), "--time", "21:00", "--duration", "2"]
