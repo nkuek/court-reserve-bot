@@ -158,6 +158,9 @@ class EndedRunTest(ScheduleRoutesCase):
         self.assertEqual((status, out), (200, {"ok": True}))
         self.assertEqual(self.rows(), [])
         self.assert_timer_left_running(timer)
+        # The 5-minute sweep cancels the timer of each schedule missing from the table.
+        self.on_loop(bot.check_schedules.coro())
+        self.assert_timer_left_running(timer)
 
 
 class DiscordCourtReadBackTest(ScheduleRoutesCase):
