@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib.util
+import socket
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
@@ -11,7 +12,7 @@ from unittest import mock
 import bot
 from constants import LOCAL_TZ, MAX_DAYS_AHEAD
 from tests.test_api_routes import API_USER, NOON, QUIET, FakeProcess, RoutesCase, flag, wait_for
-from tests.test_api_server import call
+from tests.test_api_server import TOKEN, call
 from utils import user_store
 
 OTHER_USER = 5151
@@ -384,6 +385,15 @@ class ManageTest(ScheduleRoutesCase):
                     status, out = self.call(method, path)
                     self.assertEqual(status, 404, out)
                     self.assertEqual(out["error"], "not_found")
+        # The server reads the request line as latin-1, so a raw 0xB2 byte arrives as "²", which isdigit()
+        # accepts and int() refuses. urllib will not send a non-ASCII path, so this one goes over a socket.
+        with socket.create_connection(("127.0.0.1", self.srv.port), timeout=10) as sock:
+            sock.sendall(b"POST /schedules/\xb2/pause HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "
+                         + TOKEN.encode() + b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            reply = b""
+            while chunk := sock.recv(4096):
+                reply += chunk
+        self.assertTrue(reply.startswith(b"HTTP/1.0 404") or reply.startswith(b"HTTP/1.1 404"), reply[:80])
         [row] = self.rows(OTHER_USER)
         self.assertEqual((row["enabled"], row["skip_next"], row["last_run"]), (True, False, None))
         self.assertEqual(proc.signals, [])
