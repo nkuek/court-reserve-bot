@@ -178,6 +178,41 @@ Run bookings via Discord commands instead of the command line.
 | `/schedule once`              | Schedule a one-time court booking (also takes `private:True`) |
 | `/ping`                       | Check if bot is online             |
 
+## Clawd Office alerts
+
+The bot also posts its notices to the Clawd Office board, as alerts on
+`$CLAWD_OFFICE_URL/api/court/alerts`. Set both of these in `.env`:
+
+```bash
+CLAWD_OFFICE_URL=http://<main Mac>:4571   # the board server's base URL
+CLAWD_OFFICE_COURT_TOKEN=...              # sent as the bearer token
+```
+
+Alerts are off while either one is unset. The bot logs that once
+and sends nothing.
+
+What gets sent, by kind:
+
+- `roster`: Roster Sync Failed and Roster Sync Needs a Hand.
+- `cancel_note`: Court Cancel Failed, Court Cancelled, and Court Needs Cancelling.
+- `info`: WhatsApp Post Not Sent, Court Takeover Not Subbed, Sign-up App Not
+  Updated, and Bot auto-deploy failed.
+- `booking_ok`, `booking_failed`, and `prompt` are reserved for booking results
+  and booker prompts.
+
+The bot process queues each alert in `data/alert_outbox.json`, so a queued
+alert survives a restart, and a background thread delivers the queue in order.
+Each alert has an id that stays the same for one event, so the board shows it
+once however often the bot finds the same problem. A connection error, a
+timeout, a 5xx, a 401, or a 403 keeps the alert and retries with the same id,
+waiting 30 seconds at first and doubling up to 5 minutes. Any other 4xx drops
+the alert. An alert still unsent after 24 hours is dropped with an error in the
+log. The Sign-up App Not Updated notice and the auto-deploy notice come from
+short-lived processes, so each makes one attempt and is not retried.
+
+Every notice still goes to the Discord webhook as before. The board's Mac
+sleeps, so Discord is the backup for failures.
+
 ## WhatsApp group sign-up post
 
 After a successful booking the bot lists the court in the pickleball sign-up app, with
@@ -388,7 +423,8 @@ the bot is not restarted until it passes. The sidecar step fails when no node
 meets the floor, which leaves the old sidecar running, or when the new sidecar
 exits or does not answer `/health` within 30 seconds. A bot that is not alive
 30 seconds after the restart counts as failed and stays down. Each of these
-failures posts one Discord notice through `DISCORD_WEBHOOK_URL`. There is no rollback.
+failures posts one Discord notice through `DISCORD_WEBHOOK_URL`, and one
+Clawd Office alert when [those alerts](#clawd-office-alerts) are on. There is no rollback.
 
 ### Letting the agent drive it
 
@@ -420,6 +456,7 @@ host.
 │   ├── server.js             # Loopback HTTP front for the WhatsApp session
 │   └── client.js             # Linked-device session (Baileys)
 └── utils/
+    ├── alerts.py             # Clawd Office alerts, with a retrying outbox
     ├── booking_date.py       # Date selection
     ├── direct_api.py         # Direct HTTP API booking (no browser UI)
     ├── discord.py            # Discord notifications
