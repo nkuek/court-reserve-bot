@@ -226,6 +226,8 @@ class BookTest(RoutesCase):
             ({"courts": ["9Z"]}, "9Z"),
             ({"courts": "5C"}, "courts"),
             ({"courts": [5]}, "courts"),
+            ({"courts": ""}, "courts"),
+            ({"courts": 0}, "courts"),
             ({"private": "yes"}, "private"),
             ({"wait": 0}, "wait"),
         ]:

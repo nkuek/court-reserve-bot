@@ -225,7 +225,9 @@ class BotBackend:
         duration = body.get("duration")
         if isinstance(duration, bool) or not isinstance(duration, (int, float)) or float(duration) not in VALID_DURATIONS:
             raise ApiError("bad_request", f"duration must be one of {', '.join(f'{d:g}' for d in VALID_DURATIONS)}.")
-        courts = body.get("courts") or []
+        courts = body.get("courts")
+        if courts is None:
+            courts = []
         if not isinstance(courts, list):
             raise ApiError("bad_request", "courts must be a list of court names such as [\"5C\"].")
         known = {short_court(full).upper(): short_court(full) for _, full in self.courts}
