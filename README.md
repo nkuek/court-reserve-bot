@@ -202,6 +202,9 @@ Every request needs `Authorization: Bearer $COURTBOT_API_TOKEN`, or it gets a
 | `POST /schedules/{id}/skip` | Skips the next run once |
 | `POST /schedules/{id}/cancel` | Skips this week's run: stops a run that is starting or in flight, leaves a run whose script has ended or that finished today as done, and otherwise sets `skip_next`. It never sets `skip_next` on a paused schedule. A `once` schedule is deleted instead, and the reply is `{ok: true}` |
 | `DELETE /schedules/{id}` | Stops a run in flight and deletes the schedule. Returns `{ok: true}` |
+| `GET /courts?from=&to=` | Booked courts from the sign-up app as `{courts: [{date, start, end, court, bookedBy, takenBy, offered, players, waitlist}]}`. Both dates are optional `YYYY-MM-DD`; the app defaults to today through 30 days on and refuses over 60. Each range is cached for 60 seconds. Without the `SIGNUP_*` vars it answers `{courts: [], configured: false}` |
+| `POST /courts/cancel` | `{date, court}`. Cancels the reservation in CourtReserve, takes the court off the sign-up app, and returns `{ok, status, message}` once the job ends, about a minute. 409 `busy` while a Discord or API job holds the court, and `quiet_window` while scheduled bookings run |
+| `POST /courts/handoff` | `{date, court, to}`, where `to` is the player's CourtReserve name. Moves the reservation to them and returns `{ok, status, stillMine, message}`. When it leaves the account, the app records them as the court's booker. Same 409s as cancel |
 
 For `book` and `once`, `day`, `date`, and `time` say when the game is played,
 not when the bot runs. A booking run books the date 6 days ahead (`MAX_DAYS_AHEAD`), so

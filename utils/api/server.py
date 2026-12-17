@@ -32,6 +32,9 @@ ROUTES = [
     ("POST", re.compile(r"/schedules"), "create_schedule"),
     ("POST", re.compile(r"/schedules/([^/]+)/(pause|resume|skip|cancel)"), "schedule_action"),
     ("DELETE", re.compile(r"/schedules/([^/]+)"), "delete_schedule"),
+    ("GET", re.compile(r"/courts"), "booked_courts"),
+    ("POST", re.compile(r"/courts/cancel"), "cancel_court"),
+    ("POST", re.compile(r"/courts/handoff"), "handoff_court"),
 ]
 
 

@@ -119,6 +119,16 @@ def take_over_court(date: str, start: str, court: str, name: str, wa_id: str) ->
     return _request("POST", "/bot/courts/takeover", {"date": date, "start": start, "court": court, "name": name, "wa": wa_id})
 
 
+def booked_courts(start: str = "", end: str = "") -> list[dict]:
+    """Every booked court from start through end (YYYY-MM-DD), ordered by date, start, and court.
+
+    Each row is {date, start, end, court, bookedBy, takenBy, offered, players, waitlist}. The app defaults a blank
+    start to today and a blank end to 30 days later, and answers 400 for a bad date or a range over 60 days.
+    """
+    query = {k: v for k, v in (("from", start), ("to", end)) if v}
+    return _request("GET", "/bot/courts" + ("?" + urllib.parse.urlencode(query) if query else ""))["courts"]
+
+
 def remove_court(date: str, court: str) -> None:
     """Takes a court the booker cancelled off that day's session."""
     _request("POST", "/bot/courts/remove", {"date": date, "court": court})

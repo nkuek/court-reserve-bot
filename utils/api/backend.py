@@ -9,11 +9,12 @@ import os
 import sys
 import threading
 import time
+import urllib.error
 from datetime import date as date_cls, datetime, timedelta
 from pathlib import Path
 
 from constants import MAX_DAYS_AHEAD, VALID_DURATIONS, now_eastern
-from utils import prompt_store, task_registry
+from utils import prompt_store, signup_app, task_registry
 from utils.api import schedules as sched_map
 from utils.api.errors import STATUS, ApiError
 from utils.roster_loop import QUIET_END, QUIET_START
@@ -28,6 +29,10 @@ PROMPT_HOP_TIMEOUT_S = 45
 AVAILABILITY_HOP_TIMEOUT_S = 100
 CHECK_SLOTS_TIMEOUT_S = 90
 AVAILABILITY_CACHE_S = 60
+COURTS_CACHE_S = 60
+# A Courts-route cancel or hand-off logs in to CourtReserve, which takes about a minute. Past this the route answers
+# 504 while the job runs on to its cancel_note alert.
+COURT_JOB_HOP_TIMEOUT_S = 240
 
 
 def short_court(full_name: str) -> str:
@@ -123,6 +128,14 @@ async def check_slots(cmd: list[str]) -> dict:
         raise ApiError("upstream", "Couldn't read court availability from CourtReserve.")
 
 
+def _app_error(e: urllib.error.HTTPError) -> str:
+    """The sign-up app's error text from a refused request, or the bare status."""
+    try:
+        return json.loads(e.read().decode()).get("error") or f"HTTP {e.code}"
+    except Exception:
+        return f"HTTP {e.code}"
+
+
 class BotBackend:
     """Serves each route. Bot objects come in as arguments, because bot.py runs as __main__."""
 
@@ -150,16 +163,17 @@ class BotBackend:
         self._cache: dict[str, tuple[float, dict]] = {}
         self._inflight: dict[str, concurrent.futures.Future] = {}
         self._cache_lock = threading.Lock()
+        self._courts_cache: dict[str, tuple[float, dict]] = {}
 
-    def _hop(self, coro, timeout: float = HOP_TIMEOUT_S):
-        """Run a coroutine on the bot's loop and wait for it here, on the HTTP thread."""
+    def _hop(self, coro, timeout: float = HOP_TIMEOUT_S, late: str = "The bot took too long to answer."):
+        """Run a coroutine on the bot's loop and wait for it here, on the HTTP thread. late is the 504's message."""
         future = asyncio.run_coroutine_threadsafe(coro, self.loop)
         try:
             return future.result(timeout)
         except concurrent.futures.TimeoutError:
             future.cancel()
             log.error(f"API: the bot's loop did not answer within {timeout:.0f}s")
-            raise ApiError("timeout", "The bot took too long to answer.")
+            raise ApiError("timeout", late)
 
     def _credentials(self) -> tuple[str, str]:
         creds = self.get_credentials(self.discord_id)
@@ -308,14 +322,78 @@ class BotBackend:
             raise ApiError("bad_request", "player must be a string.")
         return self._prompt_call(prompt_store.apply_action(prompt_id, action, player))
 
-    def _prompt_call(self, coro):
+    def _prompt_call(self, coro, timeout: float = PROMPT_HOP_TIMEOUT_S, late: str = "The bot took too long to answer."):
         try:
-            return self._hop(coro, PROMPT_HOP_TIMEOUT_S)
+            return self._hop(coro, timeout, late)
         except prompt_store.PromptError as e:
             code = e.code if e.code in STATUS else "internal"
             if code == "internal":
                 log.error(f"API: prompt_store raised an unknown code {e.code!r}: {e.message}")
             raise ApiError(code, e.message, e.retry_at)
+
+    # GET /courts, POST /courts/cancel, and POST /courts/handoff
+
+    # Not courts(), which self.courts, the bot's court list, would hide.
+    def booked_courts(self, query: dict) -> dict:
+        if not signup_app.is_configured():
+            return {"courts": [], "configured": False}
+        bounds = {k: _parse_date(query[k]).isoformat() for k in ("from", "to") if query.get(k)}
+        key = f"{bounds.get('from', '')}..{bounds.get('to', '')}"
+        with self._cache_lock:
+            hit = self._courts_cache.get(key)
+            if hit and time.monotonic() - hit[0] < COURTS_CACHE_S:
+                return hit[1]
+        try:
+            rows = signup_app.booked_courts(bounds.get("from", ""), bounds.get("to", ""))
+        except urllib.error.HTTPError as e:
+            detail = _app_error(e)
+            log.warning(f"API courts: the sign-up app answered {e.code} for {key}: {detail}")
+            raise ApiError("bad_request" if e.code == 400 else "upstream", f"The sign-up app refused the range: {detail}")
+        except Exception as e:
+            log.warning(f"API courts: could not read booked courts for {key}: {e}")
+            raise ApiError("upstream", f"Couldn't read booked courts from the sign-up app: {e}")
+        result = {"courts": rows}
+        with self._cache_lock:
+            self._courts_cache[key] = (time.monotonic(), result)
+        log.info(f"API courts: {len(rows)} booked court(s) for {key}")
+        return result
+
+    def _court(self, body: dict) -> str:
+        court = body.get("court")
+        known = {short_court(full).upper(): short_court(full) for _, full in self.courts}
+        name = known.get(court.strip().lstrip("#").upper()) if isinstance(court, str) else None
+        if name is None:
+            raise ApiError("bad_request", f"court must be one of {', '.join(known.values())}.")
+        return name
+
+    def _court_job(self, body: dict, action: str, name: str | None = None) -> dict:
+        day, _ = _date_in_window(body.get("date"), MAX_DAYS_AHEAD)
+        court = self._court(body)
+        what = "cancel" if action == "cancel" else "hand-off"
+        try:
+            return self._prompt_call(
+                prompt_store.run_for_courts(day.isoformat(), court, action, name),
+                COURT_JOB_HOP_TIMEOUT_S,
+                f"The {what} of court {court} is still running in CourtReserve. Its alert says how it ended.",
+            )
+        finally:
+            # A finished or still-running job changes the booked list, so the next GET /courts reads it fresh.
+            with self._cache_lock:
+                self._courts_cache.clear()
+
+    def cancel_court(self, body: dict) -> dict:
+        result = self._court_job(body, "cancel")
+        return {"ok": result["ok"], "status": result.get("status"), "message": result["message"]}
+
+    def handoff_court(self, body: dict) -> dict:
+        to = body.get("to")
+        if not isinstance(to, str) or not to.strip():
+            raise ApiError("bad_request", "to must be the player's name in CourtReserve.")
+        result = self._court_job(body, "handoff", to.strip())
+        status = result.get("status")
+        # The reservation leaves the account only on a transfer that says so, or when it was never there.
+        still_mine = bool(result.get("still_mine")) if status == "transferred" else status not in ("already_out", "not_found")
+        return {"ok": result["ok"], "status": status, "stillMine": still_mine, "message": result["message"]}
 
     # GET /schedules, POST /schedules, POST /schedules/{id}/{action}, and DELETE /schedules/{id}
 
