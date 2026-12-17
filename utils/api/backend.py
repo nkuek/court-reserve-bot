@@ -354,7 +354,10 @@ class BotBackend:
             raise ApiError("upstream", f"Couldn't read booked courts from the sign-up app: {e}")
         result = {"courts": rows}
         with self._cache_lock:
-            self._courts_cache[key] = (time.monotonic(), result)
+            now = time.monotonic()
+            # Drop expired ranges, so a client that walks the calendar does not grow the cache for good.
+            self._courts_cache = {k: v for k, v in self._courts_cache.items() if now - v[0] < COURTS_CACHE_S}
+            self._courts_cache[key] = (now, result)
         log.info(f"API courts: {len(rows)} booked court(s) for {key}")
         return result
 

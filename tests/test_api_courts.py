@@ -90,6 +90,12 @@ class ListTest(CourtsCase):
         self.assertEqual(self.call("GET", path)[1], {"courts": ROWS[:1]})
         self.assertEqual(self.booked.call_count, 3)
 
+    def test_expired_ranges_leave_the_cache(self):
+        for day in range(17, 24):
+            self.call("GET", f"/courts?from=2026-12-{day}")
+            self.clock[0] += 61
+        self.assertEqual(list(self.srv._httpd.backend._courts_cache), ["2026-12-23.."])
+
     def test_a_failed_read_is_not_cached(self):
         self.booked.side_effect = [OSError("app down"), ROWS]
         status, out = self.call("GET", "/courts?from=2026-12-17")
