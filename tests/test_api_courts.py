@@ -177,6 +177,7 @@ class CancelTest(CourtsCase):
             return [{"status": "cancelled"}]
 
         self.run_jobs.side_effect = held
+        # flake-lint: the faked job blocks on an event the test sets only after the 504, so the short limit cannot race.
         with mock.patch.object(backend, "COURT_JOB_HOP_TIMEOUT_S", 0.3):
             status, out = self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})
         self.assertEqual((status, out["error"]), (504, "timeout"))
