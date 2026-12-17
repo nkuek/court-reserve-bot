@@ -108,7 +108,7 @@ async def cancel_outcome(day: str, court: str, result: dict) -> tuple[bool, str]
     return True, f"{done} {when_text}. {note}"
 
 
-def _app_failure(e: Exception) -> str:
+def app_failure(e: Exception) -> str:
     """A sign-up app failure in a few words: the HTTP status, or the exception's first line."""
     if isinstance(e, urllib.error.HTTPError):
         return f"HTTP {e.code}"
@@ -131,13 +131,13 @@ async def _handoff_in_signup_app(day: str, court: str, name: str, still_mine: bo
             await asyncio.to_thread(signup_app.set_booker_playing, day, False, court)
         except Exception as e:
             log.warning(f"Hand-off of {court} on {day}: could not take the booker off the session: {e}")
-            failed.append(f"it didn't take you off the session ({_app_failure(e)})")
+            failed.append(f"it didn't take you off the session ({app_failure(e)})")
     if not still_mine:
         try:
             await asyncio.to_thread(signup_app.hand_off_court, day, court, name)
         except Exception as e:
             log.warning(f"Could not record {name} as the booker of {court} on {day}: {e}")
-            failed.append(f"it didn't record {name} as the booker ({_app_failure(e)})")
+            failed.append(f"it didn't record {name} as the booker ({app_failure(e)})")
     if not failed:
         log.info(f"Hand-off of {court} on {day}: the sign-up app updated (booker off, {'booker kept' if still_mine else name + ' recorded as booker'})")
         return ""

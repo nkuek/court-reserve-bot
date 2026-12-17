@@ -451,7 +451,7 @@ class BotBackend:
             raise ApiError("upstream", f"The sign-up app refused to take you off {court} on {when_text}: {detail}")
         except Exception as e:
             log.warning(f"API court leave: could not reach the sign-up app for {key}: {e}")
-            raise ApiError("upstream", f"Couldn't reach the sign-up app: {(str(e).strip().splitlines() or [type(e).__name__])[0][:200]}")
+            raise ApiError("upstream", f"Couldn't reach the sign-up app: {prompt_store.app_failure(e)}")
         finally:
             # The session's player count changes, so the next GET /courts reads it fresh.
             with self._cache_lock:
