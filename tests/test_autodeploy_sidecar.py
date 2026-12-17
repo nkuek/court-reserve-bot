@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+DEPLOY_LIMIT_S = 180
 SCRIPT = ROOT / "scripts" / "autodeploy.sh"
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
@@ -90,8 +91,9 @@ class AutodeploySidecarTest(unittest.TestCase):
         self.stub("python", FAKE_PYTHON)
         self.stub("ps", FAKE_PS)
         self.stub("pgrep", "#!/bin/sh\nexit 1\n")
-        # Ten times faster than real sleep, so the script's 30s bot wait takes 3s.
-        self.stub("sleep", '#!/bin/sh\nexec /bin/sleep "$(awk "BEGIN{print $1/10}")"\n')
+        # Ten times faster than real sleep, so the script's 30s bot wait takes 3s. The script sleeps whole seconds,
+        # so the shell moves the decimal point itself: an awk per call cost over a second on a busy Mac.
+        self.stub("sleep", '#!/bin/sh\nn=$1; [ ${#n} -lt 2 ] && n=0$n\nexec /bin/sleep "${n%?}.${n#"${n%?}"}"\n')
 
     def stub(self, name, body, where=None):
         path = (where or self.bin) / name
@@ -140,9 +142,11 @@ class AutodeploySidecarTest(unittest.TestCase):
         return subprocess.run(["tmux", "has-session", "-t", "=adtest-wa"], env=self.env, capture_output=True).returncode == 0
 
     def run_deploy(self, *args, **env):
+        # The script bounds its own waits; this limit only stops a real hang. The sidecar health loop starts about
+        # 90 programs, which took over 60 s on a Mac where each start cost a quarter second.
         return subprocess.run(
             ["bash", str(self.repo / "scripts" / "autodeploy.sh"), *args],
-            env={**self.env, **env}, capture_output=True, text=True, timeout=60,
+            env={**self.env, **env}, capture_output=True, text=True, timeout=DEPLOY_LIMIT_S,
         )
 
     def wait_for_port(self, port):
@@ -259,7 +263,7 @@ class AutodeploySidecarTest(unittest.TestCase):
         env = {k: v for k, v in self.env.items() if k != "WHATSAPP_PORT"}
         result = subprocess.run(
             ["bash", str(self.repo / "scripts" / "autodeploy.sh")],
-            env=env, capture_output=True, text=True, timeout=60,
+            env=env, capture_output=True, text=True, timeout=DEPLOY_LIMIT_S,
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"still answers on port {dotenv_port}", self.notices())
