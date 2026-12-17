@@ -30,6 +30,8 @@ env/
 .env
 .env.local
 .env.*.local
+# Backups a hand edit of .env leaves behind. Untracked, they made scripts/autodeploy.sh refuse every pull.
+.env.bak-*
 
 # IDE
 .idea/
