@@ -429,6 +429,36 @@ class BotBackend:
         still_mine = bool(result.get("still_mine")) if status == "transferred" else status not in ("already_out", "not_found")
         return {"ok": result["ok"], "status": status, "stillMine": still_mine, "message": result["message"]}
 
+    def leave_court(self, body: dict) -> dict:
+        """POST /courts/leave: takes the booker off the court's session in the sign-up app. CourtReserve is untouched.
+
+        No quiet-window check, as with GET /courts: this call never logs in to CourtReserve.
+        """
+        day, _ = _date_in_window(body.get("date"), MAX_DAYS_AHEAD)
+        court = self._court(body)
+        if not signup_app.is_configured():
+            log.warning("API court leave: the sign-up app is not configured")
+            raise ApiError("unavailable", "The bot has no sign-up app configured, so there is no session to leave.")
+        key, when_text = f"{day} {court}", prompt_store.when(day.isoformat())
+        try:
+            signup_app.set_booker_playing(day.isoformat(), False, court)
+        except urllib.error.HTTPError as e:
+            detail = _app_error(e)
+            log.warning(f"API court leave: the sign-up app answered {e.code} for {key}: {detail}")
+            if e.code == 404:
+                # Never "No route for ...": the board reads that as a bot too old to have the route.
+                raise ApiError("not_found", f"The sign-up app has no session for {court} on {when_text}: {detail}")
+            raise ApiError("upstream", f"The sign-up app refused to take you off {court} on {when_text}: {detail}")
+        except Exception as e:
+            log.warning(f"API court leave: could not reach the sign-up app for {key}: {e}")
+            raise ApiError("upstream", f"Couldn't reach the sign-up app: {(str(e).strip().splitlines() or [type(e).__name__])[0][:200]}")
+        finally:
+            # The session's player count changes, so the next GET /courts reads it fresh.
+            with self._cache_lock:
+                self._courts_cache.clear()
+        log.info(f"API court leave: took the booker off {key}")
+        return {"ok": True, "message": f"Took you off {court} on {when_text} in the sign-up app."}
+
     # GET /schedules, POST /schedules, POST /schedules/{id}/{action}, and DELETE /schedules/{id}
 
     def _to_api(self, row: dict) -> dict:

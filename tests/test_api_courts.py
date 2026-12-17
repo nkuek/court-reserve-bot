@@ -1,4 +1,4 @@
-"""GET /courts, GET /courts/players, POST /courts/cancel, and POST /courts/handoff against the real backend, with the sign-up app and the job runner faked."""
+"""GET /courts, GET /courts/players, POST /courts/cancel, POST /courts/handoff, and POST /courts/leave against the real backend, with the sign-up app and the job runner faked."""
 
 import asyncio
 import importlib.util
@@ -12,7 +12,7 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
-from tests.test_api_routes import RoutesCase, wait_for
+from tests.test_api_routes import QUIET, RoutesCase, wait_for
 
 ROWS = [
     {"date": "2026-12-18", "start": "18:00", "end": "20:00", "court": "5C", "bookedBy": "Nick", "takenBy": None, "offered": False, "players": 4, "waitlist": 1},
@@ -44,6 +44,8 @@ class CourtsCase(RoutesCase):
         self.booked = mock.Mock(return_value=ROWS)
         self.remove = mock.Mock()
         self.hand_off = mock.Mock()
+        self.set_booker = mock.Mock()
+        self.real_set_booker = signup_app.set_booker_playing
         self.players = mock.Mock(return_value=PLAYERS)
         self.run_jobs = mock.AsyncMock(return_value=[{"status": "cancelled", "reservation": "r1"}])
         self.store_alerts = mock.Mock(return_value="id")
@@ -54,6 +56,7 @@ class CourtsCase(RoutesCase):
             mock.patch.object(signup_app, "booked_courts", self.booked),
             mock.patch.object(signup_app, "remove_court", self.remove),
             mock.patch.object(signup_app, "hand_off_court", self.hand_off),
+            mock.patch.object(signup_app, "set_booker_playing", self.set_booker),
             mock.patch.object(signup_app, "players", self.players),
             mock.patch.object(roster_loop, "run_jobs", self.run_jobs),
             mock.patch.object(prompt_store, "STORE_PATH", self.store),
@@ -313,6 +316,68 @@ class HandoffTest(CourtsCase):
                 status, out = self.call("POST", "/courts/handoff", {"date": "2026-12-20", "court": "7A", **({} if to is None else {"to": to})})
                 self.assertEqual((status, out["error"]), (400, "bad_request"))
         self.run_jobs.assert_not_awaited()
+
+
+class LeaveTest(CourtsCase):
+    def leave(self, date="2026-12-20", court="7a"):
+        return self.call("POST", "/courts/leave", {"date": date, "court": court})
+
+    def test_leave_takes_the_booker_off_the_session_and_runs_no_job(self):
+        status, out = self.leave()
+        self.assertEqual((status, out), (200, {"ok": True, "message": "Took you off 7A on Sun 12/20 in the sign-up app."}))
+        self.set_booker.assert_called_once_with("2026-12-20", False, "7A")
+        self.run_jobs.assert_not_awaited()
+
+    def test_leave_sends_the_booker_body_to_the_app(self):
+        from utils import signup_app
+
+        request = mock.Mock(return_value={"ok": True, "playing": False})
+        self.set_booker.side_effect = self.real_set_booker
+        with mock.patch.object(signup_app, "_request", request):
+            status, _ = self.leave(court="5C")
+        self.assertEqual(status, 200)
+        request.assert_called_once_with("POST", "/bot/booker", {"date": "2026-12-20", "court": "5C", "name": "Nick", "playing": False})
+
+    def test_a_bad_date_or_court_is_400_before_the_app(self):
+        for date, court in (("2026-13-01", "7A"), ("2020-01-01", "7A"), ("2026-12-20", "9Z"), ("2026-12-20", None)):
+            with self.subTest(date=date, court=court):
+                status, out = self.leave(date, court)
+                self.assertEqual((status, out["error"]), (400, "bad_request"))
+        self.set_booker.assert_not_called()
+
+    def test_no_session_in_the_app_is_404_that_does_not_read_as_an_old_bot(self):
+        self.set_booker.side_effect = urllib.error.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b'{"error": "No session on that date."}'))
+        status, out = self.leave()
+        self.assertEqual((status, out["error"]), (404, "not_found"))
+        self.assertFalse(out["message"].startswith("No route for"), out["message"])
+        self.assertIn("No session on that date.", out["message"])
+
+    def test_any_other_app_failure_is_502(self):
+        for err in (urllib.error.HTTPError("u", 500, "x", {}, io.BytesIO(b"oops")), OSError("connection refused\nmore")):
+            with self.subTest(err=err):
+                self.set_booker.side_effect = err
+                status, out = self.leave()
+                self.assertEqual((status, out["error"]), (502, "upstream"))
+                self.assertNotIn("\n", out["message"])
+
+    def test_an_unconfigured_app_is_refused_and_asks_nothing(self):
+        with mock.patch.dict(os.environ, {"SIGNUP_APP_URL": ""}):
+            status, out = self.leave()
+        self.assertEqual((status, out["error"]), (503, "unavailable"))
+        self.set_booker.assert_not_called()
+
+    def test_a_leave_drops_the_cached_list(self):
+        self.call("GET", "/courts")
+        self.leave()
+        self.call("GET", "/courts")
+        self.assertEqual(self.booked.call_count, 2)
+
+    def test_the_quiet_window_does_not_apply(self):
+        self.quiet.return_value = True
+        self.now = QUIET
+        status, _ = self.leave()
+        self.assertEqual(status, 200)
+        self.set_booker.assert_called_once()
 
 
 class BookedCourtsClientTest(CourtsCase):

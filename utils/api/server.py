@@ -37,6 +37,7 @@ ROUTES = [
     ("GET", re.compile(r"/courts"), "booked_courts"),
     ("POST", re.compile(r"/courts/cancel"), "cancel_court"),
     ("POST", re.compile(r"/courts/handoff"), "handoff_court"),
+    ("POST", re.compile(r"/courts/leave"), "leave_court"),
 ]
 
 
