@@ -52,7 +52,8 @@ class StoreCase(unittest.TestCase):
             mock.patch.object(signup_app, "remove_court", self.remove_court),
             mock.patch.object(signup_app, "hand_off_court", self.hand_off),
             mock.patch.object(roster_loop, "run_jobs", self.run_jobs),
-            mock.patch.dict(os.environ, {"SIGNUP_BOOKER_NAME": "Nick"}),
+            # Configured, so a hand-off that goes through updates the (faked) sign-up app.
+            mock.patch.dict(os.environ, {"SIGNUP_APP_URL": "https://signup.example", "SIGNUP_BOT_TOKEN": "t", "SIGNUP_BOOKER_NAME": "Nick"}),
         ):
             p.start()
             self.addCleanup(p.stop)

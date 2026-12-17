@@ -26,6 +26,7 @@ import logging
 import os
 import threading
 import time
+import urllib.error
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime
 from pathlib import Path
@@ -107,17 +108,55 @@ async def cancel_outcome(day: str, court: str, result: dict) -> tuple[bool, str]
     return True, f"{done} {when_text}. {note}"
 
 
-async def handoff_outcome(day: str, court: str, name: str, result: dict) -> str:
-    when_text = f"court {court} on {when(day)}"
-    status = result.get("status")
-    if status == "transferred":
-        if result.get("still_mine"):
-            return f"Handed {when_text} to {name}. The reservation stays under your account, so the bot keeps managing it."
+def _app_failure(e: Exception) -> str:
+    """A sign-up app failure in a few words: the HTTP status, or the exception's first line."""
+    if isinstance(e, urllib.error.HTTPError):
+        return f"HTTP {e.code}"
+    return (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
+
+
+async def _handoff_in_signup_app(day: str, court: str, name: str, still_mine: bool, booker_off: bool) -> str:
+    """Takes the booker off the session, then records the new booker when the reservation moved.
+
+    Returns "" or one sentence naming what failed, because a sign-up app failure must not undo a hand-off that
+    went through in CourtReserve. The booker comes off first: /bot/booker finds the session by the booker's name,
+    and hand_off_court rewrites it.
+    """
+    if not signup_app.is_configured():
+        log.info(f"Hand-off of {court} on {day}: the sign-up app is not configured, so it is left alone")
+        return ""
+    failed = []
+    if not booker_off:
+        try:
+            await asyncio.to_thread(signup_app.set_booker_playing, day, False, court)
+        except Exception as e:
+            log.warning(f"Hand-off of {court} on {day}: could not take the booker off the session: {e}")
+            failed.append(f"it didn't take you off the session ({_app_failure(e)})")
+    if not still_mine:
         try:
             await asyncio.to_thread(signup_app.hand_off_court, day, court, name)
         except Exception as e:
             log.warning(f"Could not record {name} as the booker of {court} on {day}: {e}")
-        return f"Handed {when_text} to {name}. The reservation moved to their account, so they manage it from now on."
+            failed.append(f"it didn't record {name} as the booker ({_app_failure(e)})")
+    if not failed:
+        log.info(f"Hand-off of {court} on {day}: the sign-up app updated (booker off, {'booker kept' if still_mine else name + ' recorded as booker'})")
+        return ""
+    return f" The sign-up app didn't update: {'; '.join(failed)}."
+
+
+async def handoff_outcome(day: str, court: str, name: str, result: dict, booker_off: bool = False) -> str:
+    """The hand-off's sentence. On a transfer it updates the sign-up app too.
+
+    booker_off says the caller already took the booker off the session, as a prompt's hand-off does before its job.
+    """
+    when_text = f"court {court} on {when(day)}"
+    status = result.get("status")
+    if status == "transferred":
+        still_mine = bool(result.get("still_mine"))
+        note = await _handoff_in_signup_app(day, court, name, still_mine, booker_off)
+        if still_mine:
+            return f"Handed {when_text} to {name}. The reservation stays under your account, so the bot keeps managing it." + note
+        return f"Handed {when_text} to {name}. The reservation moved to their account, so they manage it from now on." + note
     if status == "already_out":
         return f"You're already off the reservation for {when_text}."
     if status == "not_found":
@@ -144,10 +183,10 @@ async def run_cancel(day: str, court: str) -> tuple[bool, str, dict]:
     return ok, text, result
 
 
-async def run_handoff(day: str, court: str, name: str) -> tuple[bool, str, dict]:
+async def run_handoff(day: str, court: str, name: str, booker_off: bool = False) -> tuple[bool, str, dict]:
     """Hands the reservation to the CourtReserve name (about a minute). Returns (succeeded, sentence, job result)."""
     result = await _job_result({"action": "transfer", "date": day, "court": court, "to": name})
-    text = await handoff_outcome(day, court, name, result)
+    text = await handoff_outcome(day, court, name, result, booker_off)
     log.info(f"Hand-off of {court} on {day} to {name}: {result.get('status')}")
     return result.get("status") in ("transferred", "already_out"), text, result
 
@@ -420,19 +459,20 @@ async def _start_job(pid: str, action: str, day: str, court: str, name: str | No
         _save(pid, pending_action=None)
         raise
     saved = _save(pid, message=message)
-    task = asyncio.create_task(_finish_job(pid, action, day, court, name, int(time.time())))
+    # The booker came off the list above, so the hand-off need not take them off again.
+    task = asyncio.create_task(_finish_job(pid, action, day, court, name, int(time.time()), booker_off=True))
     _jobs.add(task)
     task.add_done_callback(_jobs.discard)
     log.info(f"Booker prompt {pid}: started the {action} job")
     return saved
 
 
-async def _finish_job(pid: str, action: str, day: str, court: str, name: str | None, started: int) -> tuple[bool, str, dict]:
+async def _finish_job(pid: str, action: str, day: str, court: str, name: str | None, started: int, booker_off: bool = False) -> tuple[bool, str, dict]:
     what = "cancel" if action == "cancel" else "hand-off"
     ok, text = False, f"The {what} of court {court} on {when(day)} stopped before it finished, so check CourtReserve."
     result: dict = {"status": "error", "error": text}
     try:
-        ok, text, result = await (run_cancel(day, court) if action == "cancel" else run_handoff(day, court, name))
+        ok, text, result = await (run_cancel(day, court) if action == "cancel" else run_handoff(day, court, name, booker_off))
     except Exception as e:
         log.error(f"Booker prompt {pid}: the {action} job raised: {e}")
     finally:
