@@ -1,0 +1,259 @@
+"""GET /courts, POST /courts/cancel, and POST /courts/handoff against the real backend, with the sign-up app and the job runner faked."""
+
+import asyncio
+import importlib.util
+import io
+import json
+import os
+import tempfile
+import threading
+import types
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+from tests.test_api_routes import RoutesCase, wait_for
+
+ROWS = [
+    {"date": "2026-12-18", "start": "18:00", "end": "20:00", "court": "5C", "bookedBy": "Nick", "takenBy": None, "offered": False, "players": 4, "waitlist": 1},
+    {"date": "2026-12-20", "start": "09:00", "end": "11:00", "court": "7A", "bookedBy": "Nick", "takenBy": "Bo", "offered": True, "players": 3, "waitlist": 0},
+]
+APP_ENV = {"SIGNUP_APP_URL": "https://signup.example", "SIGNUP_BOT_TOKEN": "t", "SIGNUP_BOOKER_NAME": "Nick"}
+
+
+class CourtsCase(RoutesCase):
+    def setUp(self):
+        super().setUp()
+        from utils import prompt_store, roster_loop, signup_app
+        from utils.api import backend
+
+        self.assertTrue(hasattr(signup_app, "booked_courts"), "signup_app.booked_courts is missing")
+        self.ps = prompt_store
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Path(tmp.name) / "booker_prompts.json"
+        self.booked = mock.Mock(return_value=ROWS)
+        self.remove = mock.Mock()
+        self.hand_off = mock.Mock()
+        self.run_jobs = mock.AsyncMock(return_value=[{"status": "cancelled", "reservation": "r1"}])
+        self.store_alerts = mock.Mock(return_value="id")
+        self.quiet = mock.Mock(return_value=False)
+        self.clock = [1000.0]
+        for p in (
+            mock.patch.dict(os.environ, APP_ENV),
+            mock.patch.object(signup_app, "booked_courts", self.booked),
+            mock.patch.object(signup_app, "remove_court", self.remove),
+            mock.patch.object(signup_app, "hand_off_court", self.hand_off),
+            mock.patch.object(roster_loop, "run_jobs", self.run_jobs),
+            mock.patch.object(prompt_store, "STORE_PATH", self.store),
+            mock.patch.object(prompt_store, "send_alert", self.store_alerts),
+            mock.patch.object(prompt_store, "_quiet_now", self.quiet),
+            # Only the backend's clock, since the loop and the server read the real one.
+            mock.patch.object(backend, "time", types.SimpleNamespace(monotonic=lambda: self.clock[0])),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        prompt_store._reset_for_tests()
+        self.addCleanup(prompt_store._reset_for_tests)
+
+    def notes(self):
+        return [c.args for c in self.store_alerts.call_args_list if c.args[0] == "cancel_note"]
+
+
+class ListTest(CourtsCase):
+    def test_lists_the_apps_booked_courts_for_the_range(self):
+        status, out = self.call("GET", "/courts?from=2026-12-17&to=2026-12-31")
+        self.assertEqual((status, out), (200, {"courts": ROWS}))
+        self.booked.assert_called_once_with("2026-12-17", "2026-12-31")
+
+    def test_a_missing_bound_is_left_to_the_apps_default(self):
+        self.call("GET", "/courts")
+        self.call("GET", "/courts?to=2026-12-31")
+        self.assertEqual([c.args for c in self.booked.call_args_list], [("", ""), ("", "2026-12-31")])
+
+    def test_an_unconfigured_app_answers_an_empty_list_and_asks_nothing(self):
+        with mock.patch.dict(os.environ, {"SIGNUP_BOT_TOKEN": ""}):
+            status, out = self.call("GET", "/courts?from=2026-12-17&to=2026-12-31")
+        self.assertEqual((status, out), (200, {"courts": [], "configured": False}))
+        self.booked.assert_not_called()
+
+    def test_a_range_is_cached_for_60_seconds(self):
+        path = "/courts?from=2026-12-17&to=2026-12-31"
+        first = self.call("GET", path)
+        self.clock[0] += 59
+        self.booked.return_value = ROWS[:1]
+        self.assertEqual(self.call("GET", path), first)
+        self.assertEqual(self.booked.call_count, 1)
+        # Another range is its own entry.
+        self.assertEqual(self.call("GET", "/courts?from=2026-12-18&to=2026-12-31")[1], {"courts": ROWS[:1]})
+        self.clock[0] += 2
+        self.assertEqual(self.call("GET", path)[1], {"courts": ROWS[:1]})
+        self.assertEqual(self.booked.call_count, 3)
+
+    def test_a_failed_read_is_not_cached(self):
+        self.booked.side_effect = [OSError("app down"), ROWS]
+        status, out = self.call("GET", "/courts?from=2026-12-17")
+        self.assertEqual((status, out["error"]), (502, "upstream"))
+        self.assertIn("app down", out["message"])
+        self.assertEqual(self.call("GET", "/courts?from=2026-12-17"), (200, {"courts": ROWS}))
+
+    def test_a_malformed_date_is_400_before_the_app(self):
+        for query in ("from=12/17/2026", "to=20261231", "from=2026-02-30"):
+            with self.subTest(query=query):
+                self.assertEqual(self.call("GET", f"/courts?{query}")[1]["error"], "bad_request")
+        self.booked.assert_not_called()
+
+    def test_the_apps_refusal_of_a_range_is_400_with_its_reason(self):
+        body = io.BytesIO(json.dumps({"error": "Ask for 60 days or fewer."}).encode())
+        self.booked.side_effect = urllib.error.HTTPError("u", 400, "Bad Request", {}, body)
+        status, out = self.call("GET", "/courts?from=2026-12-01&to=2027-03-01")
+        self.assertEqual((status, out["error"]), (400, "bad_request"))
+        self.assertIn("Ask for 60 days or fewer.", out["message"])
+
+
+class CancelTest(CourtsCase):
+    def test_cancel_runs_the_cancel_job_then_takes_the_court_off_the_app(self):
+        status, out = self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "#5c"})
+        self.assertEqual((status, out["ok"], out["status"]), (200, True, "cancelled"))
+        self.assertEqual(out["message"], "Cancelled court 5C on Fri 12/18. It's off the sign-up app too.")
+        self.run_jobs.assert_awaited_once_with([{"action": "cancel", "date": "2026-12-18", "court": "5C"}])
+        self.remove.assert_called_once_with("2026-12-18", "5C")
+        self.assertEqual(self.notes(), [("cancel_note", "Court 5C on Fri 12/18", out["message"])])
+
+    def test_a_failed_cancel_is_not_ok_and_leaves_the_app_alone(self):
+        self.run_jobs.return_value = [{"status": "error", "error": "Still booked after cancelling"}]
+        status, out = self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})
+        self.assertEqual((status, out["ok"], out["status"]), (200, False, "error"))
+        self.remove.assert_not_called()
+        # The claim went with the job, so a retry runs.
+        self.run_jobs.return_value = [{"status": "cancelled"}]
+        self.assertTrue(self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})[1]["ok"])
+
+    def test_a_court_a_discord_job_holds_is_busy_and_starts_nothing(self):
+        self.ps.record_prompt("2026-12-18", "5C")
+        self.ps._claim_for_discord("2026-12-18", "5C", "handoff")
+        for path, body in (("/courts/cancel", {"date": "2026-12-18", "court": "5C"}), ("/courts/handoff", {"date": "2026-12-18", "court": "5C", "to": "Bo Chen"})):
+            with self.subTest(path=path):
+                status, out = self.call("POST", path, body)
+                self.assertEqual((status, out["error"]), (409, "busy"))
+                self.assertEqual(out["message"], "The handoff of court 5C is still running. Try again in a minute.")
+        self.run_jobs.assert_not_awaited()
+        self.assertEqual(self.ps._state["prompts"]["2026-12-18-5C"]["pending_action"], "handoff")
+
+    def test_a_court_with_no_prompt_is_busy_while_a_cancel_of_it_runs(self):
+        release = threading.Event()
+
+        async def held(jobs):
+            await asyncio.to_thread(release.wait, 5)
+            return [{"status": "cancelled"}]
+
+        self.run_jobs.side_effect = held
+        first = {}
+        t = threading.Thread(target=lambda: first.update(out=self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})))
+        t.start()
+        wait_for(lambda: self.run_jobs.await_count == 1)
+        status, out = self.call("POST", "/courts/handoff", {"date": "2026-12-18", "court": "5C", "to": "Bo Chen"})
+        self.assertEqual((status, out["error"]), (409, "busy"))
+        # Another court is not held.
+        self.assertEqual(self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "7A"})[0], 200)
+        release.set()
+        t.join(10)
+        self.assertEqual(first["out"][1]["status"], "cancelled")
+        self.assertEqual(self.run_jobs.await_count, 2)
+
+    def test_a_job_past_the_hop_answers_504_and_still_finishes(self):
+        from utils.api import backend
+
+        release = threading.Event()
+
+        async def held(jobs):
+            await asyncio.to_thread(release.wait, 5)
+            return [{"status": "cancelled"}]
+
+        self.run_jobs.side_effect = held
+        with mock.patch.object(backend, "COURT_JOB_HOP_TIMEOUT_S", 0.3):
+            status, out = self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})
+        self.assertEqual((status, out["error"]), (504, "timeout"))
+        self.assertIn("still running", out["message"])
+        release.set()
+        wait_for(lambda: self.notes())
+        self.remove.assert_called_once_with("2026-12-18", "5C")
+        self.assertEqual(self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})[0], 200)
+
+    def test_a_held_court_stays_busy_when_the_prompt_store_cannot_be_read(self):
+        self.ps._claim_for_discord("2026-12-18", "5C", "cancel")
+        with mock.patch.object(self.ps, "_state_now", side_effect=OSError("disk gone")):
+            status, out = self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})
+        self.assertEqual((status, out["error"]), (409, "busy"))
+        self.run_jobs.assert_not_awaited()
+
+    def test_the_quiet_window_refuses_and_starts_nothing(self):
+        self.quiet.return_value = True
+        for path, body in (("/courts/cancel", {"date": "2026-12-18", "court": "5C"}), ("/courts/handoff", {"date": "2026-12-18", "court": "5C", "to": "Bo Chen"})):
+            with self.subTest(path=path):
+                status, out = self.call("POST", path, body)
+                self.assertEqual((status, out["error"]), (409, "quiet_window"))
+                self.assertIn("retry_at", out)
+        self.run_jobs.assert_not_awaited()
+
+    def test_a_bad_body_is_400(self):
+        for body in ({"court": "5C"}, {"date": "2026-12-18"}, {"date": "2026-12-18", "court": "9Z"}, {"date": "2026-11-01", "court": "5C"}):
+            with self.subTest(body=body):
+                self.assertEqual(self.call("POST", "/courts/cancel", body)[1]["error"], "bad_request")
+        self.run_jobs.assert_not_awaited()
+
+    def test_a_cancel_drops_the_cached_list(self):
+        self.call("GET", "/courts?from=2026-12-17")
+        self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})
+        self.booked.return_value = ROWS[1:]
+        self.assertEqual(self.call("GET", "/courts?from=2026-12-17")[1], {"courts": ROWS[1:]})
+
+
+class HandoffTest(CourtsCase):
+    def handoff(self, result, to="Bo Chen"):
+        self.run_jobs.return_value = [result]
+        return self.call("POST", "/courts/handoff", {"date": "2026-12-20", "court": "7A", "to": to})
+
+    def test_a_transfer_off_the_account_records_the_new_booker(self):
+        status, out = self.handoff({"status": "transferred", "reservation": "r1", "still_mine": False}, to=" Bo Chen ")
+        self.assertEqual((status, out["ok"], out["status"], out["stillMine"]), (200, True, "transferred", False))
+        self.run_jobs.assert_awaited_once_with([{"action": "transfer", "date": "2026-12-20", "court": "7A", "to": "Bo Chen"}])
+        self.hand_off.assert_called_once_with("2026-12-20", "7A", "Bo Chen")
+        self.assertEqual(len(self.notes()), 1)
+
+    def test_a_transfer_that_stays_on_the_account_leaves_the_app_alone(self):
+        status, out = self.handoff({"status": "transferred", "reservation": "r1", "still_mine": True})
+        self.assertEqual((out["ok"], out["status"], out["stillMine"]), (True, "transferred", True))
+        self.hand_off.assert_not_called()
+
+    def test_each_other_outcome_says_whether_the_court_is_still_mine(self):
+        for result, ok, mine in (
+            ({"status": "already_out"}, True, False),
+            ({"status": "not_found"}, False, False),
+            ({"status": "unmatched", "reason": "no CourtReserve member by that name"}, False, True),
+            ({"status": "error", "error": "timeout"}, False, True),
+        ):
+            with self.subTest(status=result["status"]):
+                status, out = self.handoff(result)
+                self.assertEqual((status, out["ok"], out["status"], out["stillMine"]), (200, ok, result["status"], mine))
+        self.hand_off.assert_not_called()
+
+    def test_a_missing_player_is_400(self):
+        for to in (None, "", "  ", 5):
+            with self.subTest(to=to):
+                status, out = self.call("POST", "/courts/handoff", {"date": "2026-12-20", "court": "7A", **({} if to is None else {"to": to})})
+                self.assertEqual((status, out["error"]), (400, "bad_request"))
+        self.run_jobs.assert_not_awaited()
+
+
+class BookedCourtsClientTest(CourtsCase):
+    def test_booked_courts_asks_the_app_for_the_range(self):
+        self.assertIsNotNone(importlib.util.find_spec("utils.signup_app"))
+        from utils import signup_app
+
+        mock.patch.stopall()
+        request = mock.Mock(return_value={"courts": ROWS})
+        with mock.patch.object(signup_app, "_request", request):
+            self.assertEqual(signup_app.booked_courts("2026-12-17", "2026-12-31"), ROWS)
+            signup_app.booked_courts()
+        self.assertEqual([c.args for c in request.call_args_list], [("GET", "/bot/courts?from=2026-12-17&to=2026-12-31"), ("GET", "/bot/courts")])
