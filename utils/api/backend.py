@@ -352,13 +352,17 @@ class BotBackend:
         except Exception as e:
             log.warning(f"API courts: could not read booked courts for {key}: {e}")
             raise ApiError("upstream", f"Couldn't read booked courts from the sign-up app: {e}")
+        # mine: the court sits on the bot's CourtReserve account, by roster_loop's rule. The board offers Cancel and
+        # Hand off only on those rows.
+        booker = os.environ.get("SIGNUP_BOOKER_NAME", "").lower()
+        rows = [{**r, "mine": (r.get("bookedBy") or "").lower() == booker} for r in rows]
         result = {"courts": rows}
         with self._cache_lock:
             now = time.monotonic()
             # Drop expired ranges, so a client that walks the calendar does not grow the cache for good.
             self._courts_cache = {k: v for k, v in self._courts_cache.items() if now - v[0] < COURTS_CACHE_S}
             self._courts_cache[key] = (now, result)
-        log.info(f"API courts: {len(rows)} booked court(s) for {key}")
+        log.info(f"API courts: {len(rows)} booked court(s) for {key}, {sum(r['mine'] for r in rows)} mine")
         return result
 
     def _court(self, body: dict) -> str:

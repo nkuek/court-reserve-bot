@@ -18,6 +18,8 @@ ROWS = [
     {"date": "2026-12-18", "start": "18:00", "end": "20:00", "court": "5C", "bookedBy": "Nick", "takenBy": None, "offered": False, "players": 4, "waitlist": 1},
     {"date": "2026-12-20", "start": "09:00", "end": "11:00", "court": "7A", "bookedBy": "Nick", "takenBy": "Bo", "offered": True, "players": 3, "waitlist": 0},
 ]
+# What GET /courts serves for ROWS: each row gains `mine`, and APP_ENV's booker booked both.
+SERVED = [{**r, "mine": True} for r in ROWS]
 APP_ENV = {"SIGNUP_APP_URL": "https://signup.example", "SIGNUP_BOT_TOKEN": "t", "SIGNUP_BOOKER_NAME": "Nick"}
 
 
@@ -63,8 +65,16 @@ class CourtsCase(RoutesCase):
 class ListTest(CourtsCase):
     def test_lists_the_apps_booked_courts_for_the_range(self):
         status, out = self.call("GET", "/courts?from=2026-12-17&to=2026-12-31")
-        self.assertEqual((status, out), (200, {"courts": ROWS}))
+        self.assertEqual((status, out), (200, {"courts": SERVED}))
         self.booked.assert_called_once_with("2026-12-17", "2026-12-31")
+
+    def test_mine_is_true_only_where_the_booker_booked_the_court(self):
+        # The board shows Cancel and Hand off only where mine is true.
+        booked_by = ["nICK", "Bo", None, "Nick Kuek", ""]
+        self.booked.return_value = [{**ROWS[0], "court": f"{i}A", "bookedBy": b} for i, b in enumerate(booked_by)]
+        status, out = self.call("GET", "/courts?from=2026-12-17")
+        self.assertEqual(status, 200)
+        self.assertEqual([(c["bookedBy"], c["mine"]) for c in out["courts"]], list(zip(booked_by, [True, False, False, False, False])))
 
     def test_a_missing_bound_is_left_to_the_apps_default(self):
         self.call("GET", "/courts")
@@ -85,9 +95,9 @@ class ListTest(CourtsCase):
         self.assertEqual(self.call("GET", path), first)
         self.assertEqual(self.booked.call_count, 1)
         # Another range is its own entry.
-        self.assertEqual(self.call("GET", "/courts?from=2026-12-18&to=2026-12-31")[1], {"courts": ROWS[:1]})
+        self.assertEqual(self.call("GET", "/courts?from=2026-12-18&to=2026-12-31")[1], {"courts": SERVED[:1]})
         self.clock[0] += 2
-        self.assertEqual(self.call("GET", path)[1], {"courts": ROWS[:1]})
+        self.assertEqual(self.call("GET", path)[1], {"courts": SERVED[:1]})
         self.assertEqual(self.booked.call_count, 3)
 
     def test_expired_ranges_leave_the_cache(self):
@@ -101,7 +111,7 @@ class ListTest(CourtsCase):
         status, out = self.call("GET", "/courts?from=2026-12-17")
         self.assertEqual((status, out["error"]), (502, "upstream"))
         self.assertIn("app down", out["message"])
-        self.assertEqual(self.call("GET", "/courts?from=2026-12-17"), (200, {"courts": ROWS}))
+        self.assertEqual(self.call("GET", "/courts?from=2026-12-17"), (200, {"courts": SERVED}))
 
     def test_a_malformed_date_is_400_before_the_app(self):
         for query in ("from=12/17/2026", "to=20261231", "from=2026-02-30"):
@@ -213,7 +223,7 @@ class CancelTest(CourtsCase):
         self.call("GET", "/courts?from=2026-12-17")
         self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})
         self.booked.return_value = ROWS[1:]
-        self.assertEqual(self.call("GET", "/courts?from=2026-12-17")[1], {"courts": ROWS[1:]})
+        self.assertEqual(self.call("GET", "/courts?from=2026-12-17")[1], {"courts": SERVED[1:]})
 
 
 class HandoffTest(CourtsCase):
