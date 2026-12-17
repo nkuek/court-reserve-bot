@@ -55,6 +55,8 @@ _lock = threading.Lock()
 _state: dict | None = None
 # Strong references, so a running cancel or hand-off job is not garbage collected.
 _jobs: set[asyncio.Task] = set()
+# Prompt ids of courts a Discord or Courts-route job holds, so a court with no stored prompt is guarded too.
+_held: set[str] = set()
 
 
 class PromptError(Exception):
@@ -125,25 +127,29 @@ async def handoff_outcome(day: str, court: str, name: str, result: dict) -> str:
     return f"Couldn't hand {when_text} to {name}: {result.get('error', 'unknown error')[:300]}. Use Sub in CourtReserve instead."
 
 
-async def run_cancel(day: str, court: str) -> tuple[bool, str]:
-    """Cancels the court in CourtReserve (about a minute). Returns (succeeded, sentence)."""
+async def _job_result(job: dict) -> dict:
+    """One roster_sync.py job's result. A job that raises comes back as status error."""
     try:
-        [result] = await roster_loop.run_jobs([{"action": "cancel", "date": day, "court": court}])
+        [result] = await roster_loop.run_jobs([job])
     except Exception as e:
         result = {"status": "error", "error": str(e)}
+    return result
+
+
+async def run_cancel(day: str, court: str) -> tuple[bool, str, dict]:
+    """Cancels the court in CourtReserve (about a minute). Returns (succeeded, sentence, job result)."""
+    result = await _job_result({"action": "cancel", "date": day, "court": court})
     log.info(f"Booker cancel of {court} on {day}: {result.get('status')}")
-    return await cancel_outcome(day, court, result)
+    ok, text = await cancel_outcome(day, court, result)
+    return ok, text, result
 
 
-async def run_handoff(day: str, court: str, name: str) -> tuple[bool, str]:
-    """Hands the reservation to the CourtReserve name (about a minute). Returns (succeeded, sentence)."""
-    try:
-        [result] = await roster_loop.run_jobs([{"action": "transfer", "date": day, "court": court, "to": name}])
-    except Exception as e:
-        result = {"status": "error", "error": str(e)}
+async def run_handoff(day: str, court: str, name: str) -> tuple[bool, str, dict]:
+    """Hands the reservation to the CourtReserve name (about a minute). Returns (succeeded, sentence, job result)."""
+    result = await _job_result({"action": "transfer", "date": day, "court": court, "to": name})
     text = await handoff_outcome(day, court, name, result)
     log.info(f"Hand-off of {court} on {day} to {name}: {result.get('status')}")
-    return result.get("status") in ("transferred", "already_out"), text
+    return result.get("status") in ("transferred", "already_out"), text, result
 
 
 def _write_locked() -> None:
@@ -421,14 +427,16 @@ async def _start_job(pid: str, action: str, day: str, court: str, name: str | No
     return saved
 
 
-async def _finish_job(pid: str, action: str, day: str, court: str, name: str | None, started: int) -> tuple[bool, str]:
+async def _finish_job(pid: str, action: str, day: str, court: str, name: str | None, started: int) -> tuple[bool, str, dict]:
     what = "cancel" if action == "cancel" else "hand-off"
     ok, text = False, f"The {what} of court {court} on {when(day)} stopped before it finished, so check CourtReserve."
+    result: dict = {"status": "error", "error": text}
     try:
-        ok, text = await (run_cancel(day, court) if action == "cancel" else run_handoff(day, court, name))
+        ok, text, result = await (run_cancel(day, court) if action == "cancel" else run_handoff(day, court, name))
     except Exception as e:
         log.error(f"Booker prompt {pid}: the {action} job raised: {e}")
     finally:
+        _held.discard(pid)
         changes = {"pending_action": None, "message": text}
         if ok:
             changes.update(stage="playing", answer="cancelled" if action == "cancel" else "handed_off")
@@ -442,12 +450,13 @@ async def _finish_job(pid: str, action: str, day: str, court: str, name: str | N
         # In the finally too, so a job cut off by shutdown still tells Nick to check CourtReserve.
         log.info(f"Booker prompt {pid}: {action} {'succeeded' if ok else 'failed'}")
         _alert_outcome(pid, action, day, court, text, str(started))
-    return ok, text
+    return ok, text, result
 
 
 def _claim_for_discord(day: str, court: str, action: str) -> str:
-    """Claim the court's prompt for a job tapped in Discord and return its id. Raises busy while another job holds it.
+    """Claim the court for a job tapped in Discord or sent to POST /courts/*, and return its prompt id.
 
+    Raises busy while another job holds the court, through its prompt or, when it has none, through _held.
     A store failure only logs, so a broken file never stops the job, as mark_answer never raises.
     """
     pid = _id_for(day, court)
@@ -457,6 +466,8 @@ def _claim_for_discord(day: str, court: str, action: str) -> str:
             p = _state["prompts"].get(pid)
             if p is not None and p.get("pending_action"):
                 raise PromptError("busy", _busy_text(p))
+            if pid in _held:
+                raise PromptError("busy", f"A cancel or hand-off of court {court} is still running. Try again in a minute.")
             if p is not None:
                 p["pending_action"] = action
                 _write_locked()
@@ -464,6 +475,9 @@ def _claim_for_discord(day: str, court: str, action: str) -> str:
         raise
     except Exception as e:
         log.error(f"Could not claim booker prompt {pid} for the Discord {action}: {e}")
+        if pid in _held:
+            raise PromptError("busy", f"A cancel or hand-off of court {court} is still running. Try again in a minute.") from e
+    _held.add(pid)
     return pid
 
 
@@ -480,6 +494,7 @@ async def run_from_discord(day: str, court: str, action: str, name: str | None, 
     except BaseException:
         # No job starts, so the claim must go too.
         log.warning(f"Booker prompt {pid}: could not tell Discord the {action} started, and it never ran")
+        _held.discard(pid)
         try:
             if pid in _state["prompts"]:
                 _save(pid, pending_action=None)
@@ -487,7 +502,27 @@ async def run_from_discord(day: str, court: str, action: str, name: str | None, 
             log.error(f"Booker prompt {pid}: could not clear the {action} claim: {e}")
         raise
     log.info(f"Booker prompt {pid}: started the Discord {action} job")
-    return await _finish_job(pid, action, day, court, name, started)
+    ok, text, _ = await _finish_job(pid, action, day, court, name, started)
+    return ok, text
+
+
+async def run_for_courts(day: str, court: str, action: str, name: str | None = None) -> dict:
+    """Run a cancel or hand-off from the API's Courts routes under Discord's claim, and wait for it.
+
+    Raises PromptError quiet_window inside the quiet window and busy while another job holds the court. Returns the
+    CourtReserve job's result with ok and message added. The job runs as its own task, so a caller that stops
+    waiting, such as an HTTP hop that times out, leaves it to finish, save its outcome, and send its alert.
+    """
+    if _quiet_now():
+        log.info(f"Courts route: refused the {action} of {court} on {day} inside the quiet window")
+        raise _quiet_error()
+    pid = _claim_for_discord(day, court, action)
+    log.info(f"Courts route: started the {action} of {court} on {day}" + (f" to {name}" if name else ""))
+    task = asyncio.create_task(_finish_job(pid, action, day, court, name, int(time.time())))
+    _jobs.add(task)
+    task.add_done_callback(_jobs.discard)
+    ok, text, result = await asyncio.shield(task)
+    return {**result, "ok": ok, "message": text}
 
 
 async def wait_idle() -> None:
@@ -501,3 +536,4 @@ def _reset_for_tests() -> None:
     global _state
     _state = None
     _jobs.clear()
+    _held.clear()
