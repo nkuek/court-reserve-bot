@@ -107,6 +107,7 @@ class ActionTest(StoreCase):
         self.run_jobs.return_value = [{"status": "transferred"}]
         _, reply = self.run_actions("cant_play", ("handoff", "aNN"))
         self.assertEqual(reply["pending_action"], "handoff")
+        self.assertEqual(reply["message"], "Handing court 5C on Sun 12/20 to Ann Lee in CourtReserve. This takes a minute.")
         self.run_jobs.assert_awaited_once_with([{"action": "transfer", "date": DAY, "court": COURT, "to": "Ann Lee"}])
         self.set_booker.assert_called_once_with(DAY, False, COURT)
         self.hand_off.assert_called_once_with(DAY, COURT, "Ann Lee")

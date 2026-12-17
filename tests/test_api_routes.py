@@ -460,6 +460,33 @@ class PromptTest(RoutesCase):
                 self.assertEqual((status, out["error"], out["message"]), (want, code, f"{code} message"))
                 self.assertEqual(out.get("retry_at"), err.retry_at)
 
+    def test_a_prompt_a_discord_job_holds_is_busy_and_stays_unchanged(self):
+        import tempfile
+
+        from utils import prompt_store, signup_app
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "booker_prompts.json"
+        set_booker = mock.Mock()
+        for p in (mock.patch.object(prompt_store, "STORE_PATH", path), mock.patch.object(signup_app, "set_booker_playing", set_booker)):
+            p.start()
+            self.addCleanup(p.stop)
+        prompt_store._reset_for_tests()
+        self.addCleanup(prompt_store._reset_for_tests)
+        prompt_store.record_prompt("2026-12-20", "5C")
+        # The claim a Discord hand-off takes through run_from_discord before its job runs.
+        prompt_store._claim_for_discord("2026-12-20", "5C", "handoff")
+        before = path.read_text()
+
+        for body in ({"action": "playing"}, {"action": "cant_play"}):
+            with self.subTest(body=body):
+                status, out = self.call("POST", "/prompts/2026-12-20-5C", body)
+                self.assertEqual((status, out["error"]), (409, "busy"))
+                self.assertEqual(out["message"], "The handoff of court 5C is still running. Try again in a minute.")
+        self.assertEqual(path.read_text(), before)
+        set_booker.assert_not_called()
+
     def test_a_missing_action_is_400(self):
         for body in ({}, {"action": 3}, {"action": "playing", "player": 5}):
             with self.subTest(body=body):
