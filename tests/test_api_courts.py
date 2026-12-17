@@ -1,4 +1,4 @@
-"""GET /courts, POST /courts/cancel, and POST /courts/handoff against the real backend, with the sign-up app and the job runner faked."""
+"""GET /courts, GET /courts/players, POST /courts/cancel, and POST /courts/handoff against the real backend, with the sign-up app and the job runner faked."""
 
 import asyncio
 import importlib.util
@@ -20,6 +20,13 @@ ROWS = [
 ]
 # What GET /courts serves for ROWS: each row gains `mine`, and APP_ENV's booker booked both.
 SERVED = [{**r, "mine": True} for r in ROWS]
+# What the app's GET /bot/players sends: the roster, then the waitlist, each row flagged.
+PLAYERS = [
+    {"name": "Nick", "waitlisted": False, "crName": "Nick Kuek"},
+    {"name": "Bo", "waitlisted": False, "crName": "Bo Chen"},
+    {"name": "Ann", "waitlisted": False, "crName": ""},
+    {"name": "Cy", "waitlisted": True, "crName": "Cy Diaz"},
+]
 APP_ENV = {"SIGNUP_APP_URL": "https://signup.example", "SIGNUP_BOT_TOKEN": "t", "SIGNUP_BOOKER_NAME": "Nick"}
 
 
@@ -37,6 +44,7 @@ class CourtsCase(RoutesCase):
         self.booked = mock.Mock(return_value=ROWS)
         self.remove = mock.Mock()
         self.hand_off = mock.Mock()
+        self.players = mock.Mock(return_value=PLAYERS)
         self.run_jobs = mock.AsyncMock(return_value=[{"status": "cancelled", "reservation": "r1"}])
         self.store_alerts = mock.Mock(return_value="id")
         self.quiet = mock.Mock(return_value=False)
@@ -46,6 +54,7 @@ class CourtsCase(RoutesCase):
             mock.patch.object(signup_app, "booked_courts", self.booked),
             mock.patch.object(signup_app, "remove_court", self.remove),
             mock.patch.object(signup_app, "hand_off_court", self.hand_off),
+            mock.patch.object(signup_app, "players", self.players),
             mock.patch.object(roster_loop, "run_jobs", self.run_jobs),
             mock.patch.object(prompt_store, "STORE_PATH", self.store),
             mock.patch.object(prompt_store, "send_alert", self.store_alerts),
@@ -125,6 +134,49 @@ class ListTest(CourtsCase):
         status, out = self.call("GET", "/courts?from=2026-12-01&to=2027-03-01")
         self.assertEqual((status, out["error"]), (400, "bad_request"))
         self.assertIn("Ask for 60 days or fewer.", out["message"])
+
+
+class PlayersTest(CourtsCase):
+    def test_lists_the_sessions_players_other_than_the_booker(self):
+        status, out = self.call("GET", "/courts/players?date=2026-12-20&court=7a")
+        self.assertEqual((status, out), (200, {"players": [
+            {"name": "Bo", "crName": "Bo Chen", "waitlisted": False},
+            {"name": "Ann", "crName": "Ann", "waitlisted": False},
+            {"name": "Cy", "crName": "Cy Diaz", "waitlisted": True},
+        ]}))
+        self.players.assert_called_once_with("2026-12-20", "7A")
+
+    def test_the_booker_is_dropped_in_any_letter_case(self):
+        self.players.return_value = [{"name": "nICK", "waitlisted": False, "crName": "Nick Kuek"}, *PLAYERS[1:2]]
+        out = self.call("GET", "/courts/players?date=2026-12-20&court=7A")[1]
+        self.assertEqual([p["name"] for p in out["players"]], ["Bo"])
+
+    def test_waitlisted_follows_the_apps_flag(self):
+        self.players.return_value = [{"name": "Bo", "crName": "Bo Chen", "waitlisted": True}, {"name": "Cy", "crName": "Cy Diaz"}]
+        out = self.call("GET", "/courts/players?date=2026-12-20&court=7A")[1]
+        self.assertEqual([(p["name"], p["waitlisted"]) for p in out["players"]], [("Bo", True), ("Cy", False)])
+
+    def test_a_bad_date_or_court_is_400_before_the_app(self):
+        for query in ("court=7A", "date=12/20/2026&court=7A", "date=2026-11-01&court=7A", "date=2026-12-20", "date=2026-12-20&court=9Z"):
+            with self.subTest(query=query):
+                status, out = self.call("GET", f"/courts/players?{query}")
+                self.assertEqual((status, out["error"]), (400, "bad_request"))
+        self.players.assert_not_called()
+
+    def test_an_unconfigured_app_answers_an_empty_list_and_asks_nothing(self):
+        with mock.patch.dict(os.environ, {"SIGNUP_BOT_TOKEN": ""}):
+            status, out = self.call("GET", "/courts/players?date=2026-12-20&court=7A")
+        self.assertEqual((status, out), (200, {"players": [], "configured": False}))
+        self.players.assert_not_called()
+
+    def test_an_app_failure_is_502_upstream(self):
+        body = io.BytesIO(json.dumps({"error": "No session on that date."}).encode())
+        for failure in (OSError("app down"), urllib.error.HTTPError("u", 404, "Not Found", {}, body)):
+            with self.subTest(failure=failure):
+                self.players.side_effect = failure
+                status, out = self.call("GET", "/courts/players?date=2026-12-20&court=7A")
+                self.assertEqual((status, out["error"]), (502, "upstream"))
+        self.assertIn("No session on that date.", out["message"])
 
 
 class CancelTest(CourtsCase):

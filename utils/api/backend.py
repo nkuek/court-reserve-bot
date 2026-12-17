@@ -331,7 +331,7 @@ class BotBackend:
                 log.error(f"API: prompt_store raised an unknown code {e.code!r}: {e.message}")
             raise ApiError(code, e.message, e.retry_at)
 
-    # GET /courts, POST /courts/cancel, and POST /courts/handoff
+    # GET /courts, GET /courts/players, POST /courts/cancel, and POST /courts/handoff
 
     # Not courts(), which self.courts, the bot's court list, would hide.
     def booked_courts(self, query: dict) -> dict:
@@ -364,6 +364,33 @@ class BotBackend:
             self._courts_cache[key] = (now, result)
         log.info(f"API courts: {len(rows)} booked court(s) for {key}, {sum(r['mine'] for r in rows)} mine")
         return result
+
+    def court_players(self, query: dict) -> dict:
+        """GET /courts/players: who the board's Hand off can give the court to."""
+        day, _ = _date_in_window(query.get("date"), MAX_DAYS_AHEAD)
+        court = self._court(query)
+        if not signup_app.is_configured():
+            return {"players": [], "configured": False}
+        key = f"{day} {court}"
+        try:
+            rows = signup_app.players(day.isoformat(), court)
+        except urllib.error.HTTPError as e:
+            detail = _app_error(e)
+            log.warning(f"API court players: the sign-up app answered {e.code} for {key}: {detail}")
+            raise ApiError("bad_request" if e.code == 400 else "upstream", f"The sign-up app refused the players of {key}: {detail}")
+        except Exception as e:
+            log.warning(f"API court players: could not read players for {key}: {e}")
+            raise ApiError("upstream", f"Couldn't read the players from the sign-up app: {e}")
+        # The booker already holds the court, so they are no one to hand it to: the same rule as mine in GET /courts.
+        booker = os.environ.get("SIGNUP_BOOKER_NAME", "").lower()
+        # The app marks each row waitlisted itself, roster first and waitlist last.
+        players = [
+            {"name": r["name"], "crName": r.get("crName") or r["name"], "waitlisted": bool(r.get("waitlisted"))}
+            for r in rows
+            if (r.get("name") or "").lower() != booker
+        ]
+        log.info(f"API court players: {len(players)} for {key} ({len(rows) - len(players)} booker row(s) dropped), {sum(p['waitlisted'] for p in players)} waitlisted")
+        return {"players": players}
 
     def _court(self, body: dict) -> str:
         court = body.get("court")
