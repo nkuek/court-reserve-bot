@@ -47,6 +47,7 @@ def _payload(alert: dict) -> dict:
 
 def _post(payload: dict) -> int:
     """POST one alert and return the final HTTP status, or 0 when the board could not be reached."""
+    global _last_error
     try:
         # Built inside the try: a URL with no scheme raises here, and that must not end the sender thread.
         req = urllib.request.Request(
@@ -72,7 +73,6 @@ def _post(payload: dict) -> int:
         e.close()
         return e.code
     except Exception as e:
-        global _last_error
         _last_error = str(e) or type(e).__name__
         log.debug(f"Alert post could not reach the board: {e}")
         return 0
