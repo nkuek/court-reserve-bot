@@ -244,12 +244,24 @@ The bot also posts its notices to the Clawd Office board, as alerts on
 `$CLAWD_OFFICE_URL/api/court/alerts`. Set both of these in `.env`:
 
 ```bash
-CLAWD_OFFICE_URL=http://<main Mac>:4571   # the board server's base URL
-CLAWD_OFFICE_COURT_TOKEN=...              # sent as the bearer token
+CLAWD_OFFICE_URL=https://clawd-office.tail795fe1.ts.net   # the board's tailnet address
+CLAWD_OFFICE_COURT_TOKEN=...                              # sent as the bearer token
+CLAWD_OFFICE_PROXY=http://127.0.0.1:1055                  # optional, see below
 ```
 
-Alerts are off while either one is unset. The bot logs that once
-and sends nothing.
+The board accepts only a loopback or a `.ts.net` Host, so a LAN address does
+not work.
+
+`CLAWD_OFFICE_PROXY` is for a Mac that joins the tailnet through a userspace
+tailscaled, which has no tunnel interface, so a direct connection to the board
+fails. Start tailscaled with `--outbound-http-proxy-listen=127.0.0.1:1055` and
+set the variable to that address. Only alert posts use the proxy. CourtReserve
+and Discord traffic does not. Leave it unset on a Mac that reaches the board
+directly.
+
+Alerts are off while the URL or the token is unset. The bot logs that once
+and sends nothing. When posts fail, the bot logs one warning per outage with
+the cause, and names the proxy if one is set.
 
 What gets sent, by kind:
 

@@ -29,6 +29,7 @@ _thread: threading.Thread | None = None
 _stop: threading.Event | None = None
 _outage = False
 _logged_off = False
+_last_error = ""
 
 
 def is_configured() -> bool:
@@ -58,12 +59,21 @@ def _post(payload: dict) -> int:
                 "User-Agent": "court-reserve-bot",
             },
         )
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
+        proxy = os.environ.get("CLAWD_OFFICE_PROXY", "").strip()
+        if proxy:
+            # A private opener, so CourtReserve and Discord traffic never goes through the tailnet proxy.
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+            opened = opener.open(req, timeout=TIMEOUT_S)
+        else:
+            opened = urllib.request.urlopen(req, timeout=TIMEOUT_S)
+        with opened as resp:
             return resp.status
     except urllib.error.HTTPError as e:
         e.close()
         return e.code
     except Exception as e:
+        global _last_error
+        _last_error = str(e) or type(e).__name__
         log.debug(f"Alert post could not reach the board: {e}")
         return 0
 
@@ -250,7 +260,13 @@ def _run(stop: threading.Event) -> None:
             continue
         if not _outage:
             _outage = True
-            why = f"HTTP {status}" if status else "no connection"
+            if status:
+                why = f"HTTP {status}"
+            else:
+                why = f"no connection: {_last_error}" if _last_error else "no connection"
+                proxy = os.environ.get("CLAWD_OFFICE_PROXY", "").strip()
+                if proxy:
+                    why += f", via proxy {proxy}"
             log.warning(f"Clawd Office alerts are not getting through ({why}). Retrying with backoff, alerts stay queued.")
         _wait(stop, backoff)
         backoff = min(backoff * 2, BACKOFF_MAX_S)
@@ -258,7 +274,7 @@ def _run(stop: threading.Event) -> None:
 
 def _reset_for_tests() -> None:
     """Stop the sender and forget in-memory state, so each test starts clean."""
-    global _state, _thread, _stop, _outage, _logged_off
+    global _state, _thread, _stop, _outage, _logged_off, _last_error
     if _stop is not None:
         _stop.set()
     _wake.set()
@@ -266,4 +282,5 @@ def _reset_for_tests() -> None:
         _thread.join(timeout=10)
     _state = _thread = _stop = None
     _outage = _logged_off = False
+    _last_error = ""
     _wake.clear()

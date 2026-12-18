@@ -146,6 +146,75 @@ class AlertsTest(unittest.TestCase):
         self.settle_behind(late_board)
         self.assertEqual(late_board.ids().count("late"), 1)
 
+    def fake_proxy(self):
+        """A server that answers 200 to anything and records what it was asked, like an HTTP proxy would."""
+        proxy = StubBoard()
+        self.addCleanup(proxy.close)
+        return proxy
+
+    def closed_port(self):
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        return port
+
+    def test_proxy_setting_sends_the_post_through_the_proxy(self):
+        proxy = self.fake_proxy()
+        # configure sets NO_PROXY=127.0.0.1, so the board host must be a name.
+        self.configure("http://clawd-office.test.ts.net")
+        with mock.patch.dict(os.environ, {"CLAWD_OFFICE_PROXY": proxy.url}):
+            self.alerts.send_alert("info", "T", "b", alert_id="via-proxy")
+            self.assertTrue(wait_for(lambda: "via-proxy" in proxy.ids()))
+            self.assertTrue(self.alerts.send_alert_now("info", "T2", "b2", alert_id="via-proxy-now"))
+        self.assertEqual(proxy.ids(), ["via-proxy", "via-proxy-now"])
+        first = proxy.requests[0]
+        self.assertEqual(first["path"], "http://clawd-office.test.ts.net/api/court/alerts")
+        self.assertEqual(first["headers"]["Authorization"], f"Bearer {TOKEN}")
+        self.assertEqual(first["body"], {"id": "via-proxy", "kind": "info", "title": "T", "body": "b"})
+        self.assertEqual(self.board.requests, [])
+
+    def test_empty_proxy_setting_posts_direct(self):
+        proxy = self.fake_proxy()
+        with mock.patch.dict(os.environ, {"CLAWD_OFFICE_PROXY": ""}):
+            self.alerts.send_alert("info", "T", "b", alert_id="direct")
+            self.assertTrue(self.arrived("direct"))
+            self.settle_behind()
+        self.assertEqual(self.board.requests[0]["path"], "/api/court/alerts")
+        self.assertEqual(proxy.requests, [])
+
+    def test_an_outage_logs_one_warning_with_the_cause_and_recovery_once(self):
+        port = self.closed_port()
+        self.configure(f"http://127.0.0.1:{port}")
+        with self.assertLogs("utils.alerts", "INFO") as logs:
+            with mock.patch.object(urllib.request, "urlopen", wraps=urllib.request.urlopen) as opened:
+                self.alerts.send_alert("roster", "T", "b", alert_id="outage")
+                self.assertTrue(wait_for(lambda: opened.call_count >= 3))
+                late_board = StubBoard(port)
+                self.addCleanup(late_board.close)
+                self.assertTrue(wait_for(lambda: "outage" in late_board.ids()))
+            self.assertTrue(wait_for(lambda: any("getting through again" in r.getMessage() for r in logs.records)))
+        warnings = [r.getMessage() for r in logs.records if r.levelname == "WARNING"]
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("not getting through", warnings[0])
+        self.assertIn("refused", warnings[0].lower())
+        self.assertNotIn("proxy", warnings[0])
+        self.assertEqual(sum("getting through again" in r.getMessage() for r in logs.records), 1)
+
+    def test_an_outage_warning_names_the_proxy_when_it_is_set(self):
+        proxy_url = f"http://127.0.0.1:{self.closed_port()}"
+        self.configure("http://clawd-office.test.ts.net")
+        with mock.patch.dict(os.environ, {"CLAWD_OFFICE_PROXY": proxy_url}):
+            with self.assertLogs("utils.alerts", "WARNING") as logs:
+                with mock.patch.object(urllib.request.OpenerDirector, "open", autospec=True, side_effect=OSError("proxy down")) as opened:
+                    self.alerts.send_alert("info", "T", "b", alert_id="dead-proxy")
+                    self.assertTrue(wait_for(lambda: opened.call_count >= 3))
+        warnings = [r.getMessage() for r in logs.records]
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn("not getting through", warnings[0])
+        self.assertIn("proxy down", warnings[0])
+        self.assertIn(proxy_url, warnings[0])
+
     def test_url_without_a_scheme_keeps_the_alert_until_the_url_is_fixed(self):
         with mock.patch.dict(os.environ, {"CLAWD_OFFICE_URL": "boardmac.local"}):
             with mock.patch.object(urllib.request, "Request", wraps=urllib.request.Request) as built:
