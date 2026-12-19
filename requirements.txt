@@ -7,3 +7,7 @@ discord.py>=2.3.0
 cryptography>=42.0.0
 requests>=2.31.0
 httpx[http2]>=0.27.0
+# Floors for transitive deps (discord.py -> aiohttp; httpx -> anyio, certifi), set past the HIGH and CRITICAL CVEs osv-scanner reports below them.
+aiohttp>=3.14.4
+anyio>=4.14.2
+certifi>=2026.10.18
