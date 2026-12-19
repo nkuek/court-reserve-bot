@@ -3,6 +3,7 @@
 It reuses the throwaway repo and stand-ins from test_autodeploy_sidecar. A fake npm sits beside each fake node.
 """
 
+import hashlib
 import unittest
 
 from tests.test_autodeploy_sidecar import AutodeployHarness
@@ -38,6 +39,32 @@ class AutodeployNpmTest(AutodeployHarness):
         )
         self.assertEqual(self.node_runs(), [str(node)])
         self.assertIn("deployed", self.deploy_log())
+        self.assertEqual(self.stamp(), self.lock_sum())
+
+    def stamp(self):
+        path = self.repo / "logs" / "whatsapp-lock.sha256"
+        return path.read_text().strip() if path.exists() else None
+
+    def lock_sum(self):
+        return hashlib.sha256((self.repo / "whatsapp" / "package-lock.json").read_bytes()).hexdigest()
+
+    def test_up_to_date_checkout_with_unstamped_modules_reinstalls_once(self):
+        # The poll that pulls this script runs the old body, which deploys with no npm ci. The next poll sees no
+        # new commit, and must still notice that the installed modules predate the lockfile.
+        self.make_repo("97.12", pending=("package-lock.json",))
+        self.git("pull", "--ff-only")
+        (self.repo / "logs" / "whatsapp-lock.sha256").unlink()
+        node, npm = self.nvm_node_and_npm("98.1.0")
+        self.start_old_sidecar()
+        result = self.run_deploy(MODE="serve")
+        self.assertEqual(result.returncode, 0, self.deploy_log())
+        self.assertEqual([run[0] for run in self.npm_runs()], [str(npm)])
+        self.assertEqual(self.node_runs(), [str(node)])
+        self.assertIn("were not installed from this package-lock.json", self.deploy_log())
+        self.assertEqual(self.stamp(), self.lock_sum())
+        result = self.run_deploy(MODE="serve")
+        self.assertEqual(result.returncode, 0, self.deploy_log())
+        self.assertEqual(len(self.npm_runs()), 1, "a stamped lockfile was installed again")
 
     def test_lockfile_change_runs_npm_ci_with_the_chosen_node_before_the_restart(self):
         self.check_npm_ci_runs_before_the_restart("package-lock.json")
@@ -64,6 +91,7 @@ class AutodeployNpmTest(AutodeployHarness):
         self.assertEqual(self.node_runs(), [])
         self.assertFalse((self.t / "bot_started").exists())
         self.assertTrue((self.repo / "logs" / "autodeploy.pending").exists(), "the deploy should be retried")
+        self.assertNotEqual(self.stamp(), self.lock_sum(), "a failed install was stamped as done")
 
     def test_no_npm_beside_the_node_fails_before_stopping_the_sidecar(self):
         self.make_repo("97.12", pending=("package-lock.json",))

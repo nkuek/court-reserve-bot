@@ -5,6 +5,7 @@ whatsapp/. Stand-ins on PATH replace python, node, ps, pgrep and sleep, and tmux
 socket, so no real bot, sidecar or Discord webhook is touched.
 """
 
+import hashlib
 import os
 import shutil
 import socket
@@ -140,6 +141,10 @@ class AutodeployHarness(unittest.TestCase):
         self.git("commit", "-am", "change the sidecar")
         self.git("push")
         self.git("reset", "--hard", "HEAD~1")
+        # A host that already installed the base lockfile, so only the pending commit decides whether npm ci runs.
+        (self.repo / "logs").mkdir(exist_ok=True)
+        lock = (wa / "package-lock.json").read_bytes()
+        (self.repo / "logs" / "whatsapp-lock.sha256").write_text(hashlib.sha256(lock).hexdigest() + "\n")
 
     def start_old_sidecar(self):
         subprocess.run(["tmux", "new-session", "-d", "-s", "adtest-wa", "/bin/sleep 300"], env=self.env, check=True)

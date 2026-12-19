@@ -220,7 +220,13 @@ fi
 # A step that failed after the pull leaves this marker. It holds the pre-pull
 # commit, then the changed files, so the next poll finishes the deploy.
 PENDING="logs/autodeploy.pending"
-[ "$head" = "$target" ] && [ ! -f "$PENDING" ] && exit 0
+# The hash of the whatsapp/package-lock.json that npm ci last installed. A mismatch reinstalls even with no new
+# commit. That covers the poll that first pulls this step: bash had already read the old body, which has no npm ci.
+LOCK_STAMP="logs/whatsapp-lock.sha256"
+lock_sum() { shasum -a 256 whatsapp/package-lock.json 2>/dev/null | cut -d' ' -f1; }
+lock_stale=0
+[ "$(lock_sum)" = "$(cat "$LOCK_STAMP" 2>/dev/null)" ] || lock_stale=1
+[ "$head" = "$target" ] && [ ! -f "$PENDING" ] && [ "$lock_stale" = 0 ] && exit 0
 
 if [ -n "$refusal" ]; then
   say "refuse: $refusal (pending ${target:0:7})"
@@ -235,6 +241,11 @@ else
   changed="$(git diff --name-only "$head" "$target")"
   git pull --ff-only --quiet || fail "git pull --ff-only failed at ${head:0:7}"
   { echo "$from"; echo "$changed"; } >"$PENDING"
+fi
+if [ "$lock_stale" = 1 ] && ! echo "$changed" | grep -qx 'whatsapp/package-lock.json'; then
+  say "whatsapp/node_modules were not installed from this package-lock.json; reinstalling"
+  changed="$changed
+whatsapp/package-lock.json"
 fi
 
 if echo "$changed" | grep -qx 'requirements.txt'; then
@@ -254,6 +265,7 @@ if echo "$changed" | grep -q '^whatsapp/'; then
     say "npm ci in whatsapp/ with $npm_bin (node v$NODE_VERSION)"
     (cd whatsapp && PATH="$(dirname "$NODE"):$PATH" "$npm_bin" ci --no-audit --no-fund) >>"$DEPLOY_LOG" 2>&1 \
       || fail "npm ci in whatsapp/ failed after pulling ${target:0:7}; see $DEPLOY_LOG"
+    lock_sum >"$LOCK_STAMP"
   fi
   tmux kill-session -t "=$WA_SESSION" 2>/dev/null || true
   # The old process can hold the port for a moment, and a check now would read its answer.

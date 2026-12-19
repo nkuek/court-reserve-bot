@@ -477,7 +477,9 @@ there are new commits, it runs `git pull --ff-only` and restarts the bot. It
 also runs `pip install -r requirements.txt` when that file changed, and
 restarts the WhatsApp sidecar when `whatsapp/` changed. When
 `whatsapp/package.json` or `whatsapp/package-lock.json` changed, it first runs
-`npm ci` there with the npm beside the sidecar's node. The sidecar runs under
+`npm ci` there with the npm beside the sidecar's node. It also runs `npm ci`,
+with no new commit, when `logs/whatsapp-lock.sha256` does not match the
+lockfile, because that file records the last lockfile it installed. The sidecar runs under
 `COURTBOT_NODE` when that is set. Otherwise it runs under the newest node found
 on PATH, under `~/.nvm`, or in Homebrew. Either way the node must meet the
 `engines` floor in `whatsapp/package.json`. `deploy --dry-run` prints the node
