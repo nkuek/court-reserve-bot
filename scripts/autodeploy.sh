@@ -249,8 +249,15 @@ whatsapp/package-lock.json"
 fi
 
 if echo "$changed" | grep -qx 'requirements.txt'; then
-  "$PYTHON" -m pip install -r requirements.txt >>"$DEPLOY_LOG" 2>&1 \
-    || fail "pip install failed after pulling ${target:0:7}"
+  # A venv that uv built has no pip, so uv installs into it instead.
+  if "$PYTHON" -m pip --version >/dev/null 2>&1; then
+    installer=("$PYTHON" -m pip install)
+  else
+    installer=(uv pip install --python "$PYTHON")
+  fi
+  say "installing requirements.txt with ${installer[*]}"
+  "${installer[@]}" -r requirements.txt >>"$DEPLOY_LOG" 2>&1 \
+    || fail "${installer[0]##*/} pip install failed after pulling ${target:0:7}; see $DEPLOY_LOG"
 fi
 
 if echo "$changed" | grep -q '^whatsapp/'; then

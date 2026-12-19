@@ -8,7 +8,7 @@ import unittest
 
 from tests.test_autodeploy_sidecar import AutodeployHarness
 
-# FAKE_PYTHON from test_autodeploy_sidecar, plus a pip module that answers unless NO_PIP is set. Its runs go to
+# FAKE_PYTHON from test_autodeploy_sidecar, plus a pip module that answers unless NO_PIP is set. Its installs go to
 # $T/pip_runs. A venv with no pip fails the way the bot Mac's did.
 FAKE_PYTHON = """#!/bin/sh
 case "$2" in
@@ -18,7 +18,7 @@ esac
 if [ "$1 $2" = "-m pip" ]; then
   if [ -n "$NO_PIP" ]; then echo "$0: No module named pip"; exit 1; fi
   shift 2
-  echo "$*" >>"$T/pip_runs"
+  [ "$1" = install ] && echo "$*" >>"$T/pip_runs"
   exit 0
 fi
 [ "$1" = bot.py ] && touch "$T/bot_started"

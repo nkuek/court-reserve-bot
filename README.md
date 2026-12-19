@@ -474,7 +474,8 @@ COURTBOT_TMUX=bot
 `autodeploy-install` adds a launchd job on the bot Mac. Every minute it runs
 `scripts/autodeploy.sh`, which fetches the checked-out branch's upstream. When
 there are new commits, it runs `git pull --ff-only` and restarts the bot. It
-also runs `pip install -r requirements.txt` when that file changed, and
+also installs `requirements.txt` when that file changed, with the venv's pip or,
+in a venv that uv built and so has no pip, with `uv pip install`, and
 restarts the WhatsApp sidecar when `whatsapp/` changed. When
 `whatsapp/package.json` or `whatsapp/package-lock.json` changed, it first runs
 `npm ci` there with the npm beside the sidecar's node. It also runs `npm ci`,
