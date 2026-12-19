@@ -63,7 +63,9 @@ def free_port():
         return s.getsockname()[1]
 
 
-class AutodeploySidecarTest(unittest.TestCase):
+class AutodeployHarness(unittest.TestCase):
+    """The throwaway repo, stand-ins, and readers. It holds no tests, so other files can build on it."""
+
     def setUp(self):
         # tmux sockets must fit in about 100 bytes, so keep the temp path short.
         self.t = Path(tempfile.mkdtemp(prefix="ad", dir="/tmp"))
@@ -111,10 +113,11 @@ class AutodeploySidecarTest(unittest.TestCase):
     def git(self, *args, cwd=None):
         subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env, check=True, capture_output=True)
 
-    def make_repo(self, floor):
+    def make_repo(self, floor, pending=("server.js",)):
         """A clone one commit behind upstream, where the pending commit changes whatsapp/.
 
-        A floor of None writes a package.json with no engines field."""
+        A floor of None writes a package.json with no engines field. pending names the whatsapp/ files the
+        pending commit changes."""
         upstream = self.t / "up.git"
         self.git("init", "--bare", "-b", "main", str(upstream), cwd=self.t)
         self.git("clone", str(upstream), str(self.repo), cwd=self.t)
@@ -126,11 +129,14 @@ class AutodeploySidecarTest(unittest.TestCase):
         (wa / "package.json").write_text(f'{{\n  "private": true,\n{engines}}}\n')
         (wa / "health").write_text('{"connected":true}\n')
         (wa / "server.js").write_text("// v1\n")
+        (wa / "package-lock.json").write_text('{"lockfileVersion": 3}\n')
         (self.repo / ".gitignore").write_text("logs/\n.env\n")
         self.git("add", "-A")
         self.git("commit", "-m", "base")
         self.git("push", "-u", "origin", "main")
-        (wa / "server.js").write_text("// v2\n")
+        for name in pending:
+            with open(wa / name, "a") as f:
+                f.write("\n")
         self.git("commit", "-am", "change the sidecar")
         self.git("push")
         self.git("reset", "--hard", "HEAD~1")
@@ -168,6 +174,9 @@ class AutodeploySidecarTest(unittest.TestCase):
     def deploy_log(self):
         path = self.repo / "logs" / "autodeploy.log"
         return path.read_text() if path.exists() else ""
+
+
+class AutodeploySidecarTest(AutodeployHarness):
 
     def test_dry_run_names_the_newest_node_that_meets_the_engines_floor(self):
         self.make_repo("97.12")

@@ -246,6 +246,15 @@ if echo "$changed" | grep -q '^whatsapp/'; then
   # Pick the node before stopping the old sidecar, so a refusal leaves it running.
   pick_node
   [ -z "$NODE_REFUSAL" ] || fail "whatsapp sidecar not restarted at ${target:0:7}: $NODE_REFUSAL"
+  if echo "$changed" | grep -qxE 'whatsapp/package(-lock)?\.json'; then
+    # The npm beside the chosen node, with that node first on PATH, because npm starts through `env node`.
+    # This runs before the old sidecar stops, so a failed install leaves it running on the modules it loaded.
+    npm_bin="$(dirname "$NODE")/npm"
+    [ -x "$npm_bin" ] || fail "whatsapp dependencies not installed at ${target:0:7}: no npm beside $NODE"
+    say "npm ci in whatsapp/ with $npm_bin (node v$NODE_VERSION)"
+    (cd whatsapp && PATH="$(dirname "$NODE"):$PATH" "$npm_bin" ci --no-audit --no-fund) >>"$DEPLOY_LOG" 2>&1 \
+      || fail "npm ci in whatsapp/ failed after pulling ${target:0:7}; see $DEPLOY_LOG"
+  fi
   tmux kill-session -t "=$WA_SESSION" 2>/dev/null || true
   # The old process can hold the port for a moment, and a check now would read its answer.
   for _ in {1..10}; do wa_health >/dev/null || break; sleep 1; done
