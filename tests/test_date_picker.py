@@ -6,8 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from playwright.sync_api import sync_playwright
-
+from tests.browser_case import BrowserCase
 from utils import booking_date
 from utils.exceptions import DateSelectionError
 
@@ -20,17 +19,7 @@ INPUT_ONLY = """
 </div></div></div>"""
 
 
-class DatePickerTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.pw = sync_playwright().start()
-        cls.browser = cls.pw.chromium.launch(headless=True)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.browser.close()
-        cls.pw.stop()
-
+class DatePickerTest(BrowserCase):
     def setUp(self):
         self.page = self.browser.new_page()
         self.addCleanup(self.page.close)

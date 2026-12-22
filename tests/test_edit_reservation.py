@@ -5,6 +5,7 @@ from unittest import mock
 
 from playwright.sync_api import sync_playwright
 
+from tests.browser_case import BrowserCase
 from utils.cr_roster import Rejected
 
 # The reservation page and Edit Reservation modal as CourtReserve renders them. The modal root has no
@@ -98,17 +99,7 @@ document.querySelector('button').onclick = () => setTimeout(() => {
 """
 
 
-class EditReservationTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.pw = sync_playwright().start()
-        cls.browser = cls.pw.chromium.launch(headless=True)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.browser.close()
-        cls.pw.stop()
-
+class EditReservationTest(BrowserCase):
     def setUp(self):
         self.assertIsNotNone(importlib.util.find_spec("utils.cr_roster"))
         from utils import cr_roster

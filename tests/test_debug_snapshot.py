@@ -5,20 +5,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from playwright.sync_api import sync_playwright
+from tests.browser_case import BrowserCase
 
 
-class SaveDebugSnapshotTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.pw = sync_playwright().start()
-        cls.browser = cls.pw.chromium.launch(headless=True)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.browser.close()
-        cls.pw.stop()
-
+class SaveDebugSnapshotTest(BrowserCase):
     def setUp(self):
         self.assertIsNotNone(importlib.util.find_spec("utils.debug_snapshot"))
         from utils import debug_snapshot

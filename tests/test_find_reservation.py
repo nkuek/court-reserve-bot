@@ -2,7 +2,7 @@ import importlib.util
 import unittest
 from datetime import date
 
-from playwright.sync_api import sync_playwright
+from tests.browser_case import BrowserCase
 
 
 def card(rid: str, when: str, court: str) -> str:
@@ -30,17 +30,11 @@ TONIGHT = card("64133785", "Wed, Nov 18th", "Pickleball Court 6A (Bubble B)")
 NEXT_WEEK = card("64403810", "Mon, Nov 23rd", "Pickleball Court #8B (Bubble B)")
 
 
-class MatchReservationTest(unittest.TestCase):
+class MatchReservationTest(BrowserCase):
     @classmethod
     def setUpClass(cls):
-        cls.pw = sync_playwright().start()
-        cls.browser = cls.pw.chromium.launch(headless=True)
+        super().setUpClass()
         cls.page = cls.browser.new_page()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.browser.close()
-        cls.pw.stop()
 
     def match(self, html: str, day: date, court: str):
         self.assertIsNotNone(importlib.util.find_spec("utils.cr_roster"))

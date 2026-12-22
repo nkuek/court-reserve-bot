@@ -41,6 +41,8 @@ uv pip install -r requirements.txt
 playwright install chromium
 ```
 
+Run `playwright install chromium` again whenever the `playwright` version changes. Each version launches only its own Chromium build.
+
 ### Using pip
 
 ```bash
