@@ -7,7 +7,9 @@ booking for everyone.
 
 Go on only when each of these is true:
 
-- Nick has said a hand-off from the app succeeded.
+- Nick has said to deploy. Nick did so on 2026-12-23, and dropped the wait for a hand-off
+  from the app. None had succeeded: CourtReserve refused that day's try because the
+  player was at the reservation limit.
 - It is not between 19:40 and 20:15 Eastern, and will not be for the next 30 minutes.
 - `scripts/remote.sh status` shows one bot, and no booking is running.
 - `scripts/remote.sh exec 'git status --porcelain'` prints nothing.
