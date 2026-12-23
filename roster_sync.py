@@ -2,8 +2,9 @@
 
 Reads a JSON list of jobs on stdin. A lineup job is {"date", "court", "players": [{"name", "crName"}]}.
 A cancel job is {"action": "cancel", "date", "court"}. A transfer job is
-{"action": "transfer", "date", "court", "to": "<CourtReserve name>"}. Prints one result per job between the result
-markers. Logs in once for all of them.
+{"action": "transfer", "date", "court", "to": "<CourtReserve name>", "players": [...]}, where the optional
+players go on the reservation before the swap. Prints one result per job between the result markers. Logs in once
+for all of them.
 """
 
 import json
@@ -44,7 +45,7 @@ def main() -> None:
                 if job.get("action") == "cancel":
                     result = cancel(page, day, job["court"])
                 elif job.get("action") == "transfer":
-                    result = transfer(page, day, job["court"], job["to"])
+                    result = transfer(page, day, job["court"], job["to"], job.get("players"))
                 else:
                     result = sync_court(page, day, job["court"], job["players"], booker)
                 log.info(f"{label}: {result['status']} {json.dumps({k: v for k, v in result.items() if k != 'status'})}")

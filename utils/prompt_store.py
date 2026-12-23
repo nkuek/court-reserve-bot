@@ -91,6 +91,28 @@ def _signups(players: list[dict]) -> list[dict]:
     return out
 
 
+def other_players(day: str, court: str, to: str) -> list[dict]:
+    """Who else plays on the court, as {name, crName}: not the booker, the new holder, or anyone waitlisted."""
+    booker = os.environ.get("SIGNUP_BOOKER_NAME", "").lower()
+    # The app lists a court's own lineup once sign-ups close. Until then only the whole session's list exists.
+    lineups = [c["players"] for s in signup_app.rosters() if s["date"] == day for c in s["courts"] if c["court"].upper() == court.upper()]
+    if lineups:
+        rows = lineups[0]
+    else:
+        try:
+            rows = signup_app.players(day, court)
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            # A court booked outside the sign-up app has no session, and so no one to add.
+            rows = []
+    return [
+        {"name": p["name"], "crName": p.get("crName") or ""}
+        for p in rows
+        if p["name"].lower() != booker and p.get("waitlisted") is not True and (p.get("crName") or "").lower() != to.lower()
+    ]
+
+
 async def cancel_outcome(day: str, court: str, result: dict) -> tuple[bool, str]:
     """Turns a cancel job's result into (succeeded, sentence), and takes a cancelled court off the sign-up app."""
     when_text = f"court {court} on {when(day)}"
@@ -142,6 +164,19 @@ async def _handoff_in_signup_app(day: str, court: str, name: str, still_mine: bo
     return f" The sign-up app didn't update: {'; '.join(failed)}."
 
 
+def _players_note(result: dict) -> str:
+    """Who the hand-off added, skipped, and left off, as sentences to append. "" when there is no one to name."""
+    note = ""
+    if result.get("added"):
+        note += f" Added to the reservation: {', '.join(result['added'])}."
+    if result.get("skipped"):
+        skipped = [f"{p['name']} ({p['reason'].rstrip('.')})" for p in result["skipped"]]
+        note += f" Not added: {', '.join(skipped)}."
+    if result.get("left_off"):
+        note += f" Left off because the reservation is full: {', '.join(result['left_off'])}."
+    return note
+
+
 async def handoff_outcome(day: str, court: str, name: str, result: dict, booker_off: bool = False) -> str:
     """The hand-off's sentence. On a transfer it updates the sign-up app too.
 
@@ -151,7 +186,7 @@ async def handoff_outcome(day: str, court: str, name: str, result: dict, booker_
     status = result.get("status")
     if status == "transferred":
         still_mine = bool(result.get("still_mine"))
-        note = await _handoff_in_signup_app(day, court, name, still_mine, booker_off)
+        note = _players_note(result) + await _handoff_in_signup_app(day, court, name, still_mine, booker_off)
         if still_mine:
             return f"Handed {when_text} to {name}. The reservation stays under your account, so the bot keeps managing it." + note
         return f"Handed {when_text} to {name}. The reservation moved to their account, so they manage it from now on." + note
@@ -161,7 +196,10 @@ async def handoff_outcome(day: str, court: str, name: str, result: dict, booker_
         return f"Couldn't find your reservation for {when_text}."
     if status == "unmatched":
         return f"Couldn't hand {when_text} to {name}: {result.get('reason')}. Use Sub in CourtReserve instead."
-    return f"Couldn't hand {when_text} to {name}: {result.get('error', 'unknown error')[:300]}. Use Sub in CourtReserve instead."
+    # The board shows only the message's first line, and Playwright's errors run to many.
+    error = (result.get("error", "").strip().splitlines() or ["unknown error"])[0][:300].rstrip(".")
+    advice = "The reservation may have left your account, so check CourtReserve." if result.get("still_mine") is False else "Use Sub in CourtReserve instead."
+    return f"Couldn't hand {when_text} to {name}: {error}. {advice}{_players_note(result)}"
 
 
 async def _job_result(job: dict) -> dict:
@@ -182,8 +220,17 @@ async def run_cancel(day: str, court: str) -> tuple[bool, str, dict]:
 
 
 async def run_handoff(day: str, court: str, name: str, booker_off: bool = False) -> tuple[bool, str, dict]:
-    """Hands the reservation to the CourtReserve name (about a minute). Returns (succeeded, sentence, job result)."""
-    result = await _job_result({"action": "transfer", "date": day, "court": court, "to": name})
+    """Adds the court's other players to the reservation, then hands it to the CourtReserve name.
+
+    Returns (succeeded, sentence, job result). An unread sign-up list stops it, because the others would be left out.
+    """
+    try:
+        players = await asyncio.to_thread(other_players, day, court, name) if signup_app.is_configured() else []
+    except Exception as e:
+        log.warning(f"Hand-off of {court} on {day}: could not read who else plays: {e}")
+        result = {"status": "error", "error": f"couldn't read the sign-up list ({app_failure(e)})"}
+    else:
+        result = await _job_result({"action": "transfer", "date": day, "court": court, "to": name, "players": players})
     text = await handoff_outcome(day, court, name, result, booker_off)
     log.info(f"Hand-off of {court} on {day} to {name}: {result.get('status')}")
     return result.get("status") in ("transferred", "already_out"), text, result

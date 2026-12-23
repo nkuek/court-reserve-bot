@@ -425,8 +425,8 @@ class BotBackend:
             raise ApiError("bad_request", "to must be the player's name in CourtReserve.")
         result = self._court_job(body, "handoff", to.strip())
         status = result.get("status")
-        # The reservation leaves the account only on a transfer that says so, or when it was never there.
-        still_mine = bool(result.get("still_mine")) if status == "transferred" else status not in ("already_out", "not_found")
+        # A job that read the reservation back says who holds it. Otherwise only these statuses mean it left the account.
+        still_mine = bool(result.get("still_mine", status not in ("transferred", "already_out", "not_found")))
         return {"ok": result["ok"], "status": status, "stillMine": still_mine, "message": result["message"]}
 
     def leave_court(self, body: dict) -> dict:
