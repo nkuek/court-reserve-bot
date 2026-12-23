@@ -13,12 +13,15 @@ Go on only when each of these is true:
 - `scripts/remote.sh exec 'git status --porcelain'` prints nothing.
 - Nobody else is about to push `discord-bot`.
 
-Run steps 1 to 5 from this task's worktree, because `discord-bot` does not have
-the migration script yet. Run the rest from the main checkout. Set this first in each
-terminal:
+Run every step from the main checkout, on `discord-bot`. Until step 6 the migration
+script is only in this task's worktree, so set this first in each terminal:
 
 ```bash
-migrate() { ssh courtbot "cd ~/projects/court-reserve-bot && .venv/bin/python - $1" < scripts/migrate_encryption_key.py; }
+migrate() {
+  script=scripts/migrate_encryption_key.py
+  [ -f "$script" ] || script=.worktrees/court-bot-remove-discord/$script
+  scripts/remote.sh exec ".venv/bin/python - $1" < "$script"
+}
 ```
 
 The script prints counts and file names only. It never prints a login, a key, or
@@ -30,7 +33,7 @@ a token. It is piped in because an extra file in the checkout stops autodeploy.
    `scripts/remote.sh autodeploy-uninstall`
 2. Look first: `migrate check`. "The key from DISCORD_BOT_TOKEN" must open every
    login that bookings use. It also names bot.py as running, which step 3 fixes.
-   Stop here if it opens fewer.
+   If it opens fewer, turn autodeploy back on as in step 11, and stop here.
 3. Stop the bot: `scripts/remote.sh stop --force`
 4. Migrate: `migrate migrate`. It backs up `data/users.db` to `data/backups/` and
    `.env` to `.env.bak-<time>`, adds `ENCRYPTION_KEY` to `.env`, re-encrypts the
@@ -72,8 +75,9 @@ a token. It is piped in because an extra file in the checkout stops autodeploy.
     application.
 13. Delete the `.env.bak-*` files, which still hold the token, once nobody needs to go
     back. Keep a copy of `ENCRYPTION_KEY` in a password manager: without it, the saved
-    login must be typed in again. Then delete this file and
-    `scripts/migrate_encryption_key.py` from the repo.
+    login must be typed in again. Then delete this file,
+    `scripts/migrate_encryption_key.py`, and `tests/test_migrate_encryption_key.py`
+    from the repo.
 
 The second user's saved login stays in `users.db`. The migration re-encrypts it with
 the others, or leaves it as it is when the old key does not open it. Only Nick decides
@@ -88,6 +92,9 @@ whether to delete that row.
   `ENCRYPTION_KEY`, so leave the database alone.
 - **After step 9:** copy `.env.bak-<time>` from step 9 over `.env` first, then revert
   as above. This stops working once Nick deletes the application in step 12.
+
+After any of these, or after stopping at step 4, turn autodeploy back on as in step 11.
+Do it only once `origin/discord-bot` holds the version you want running.
 
 Never restore the `users.db` backup after step 5 without its `.env`. The two hold
 matching keys, and the backup also loses any schedule changed since.

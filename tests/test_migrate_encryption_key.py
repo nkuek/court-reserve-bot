@@ -19,7 +19,8 @@ from cryptography.fernet import Fernet
 from dotenv import dotenv_values
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "migrate_encryption_key.py"
-USER, OTHER = 4242, 5151
+# As long as real ids, so neither can turn up in a printed backup time.
+USER, OTHER = 100000000000004242, 100000000000005151
 TOKEN = "discord-token-secret"
 LOGINS = {USER: ("me@example.com", "hunter2-secret"), OTHER: ("other@example.com", "other-secret")}
 
@@ -158,9 +159,15 @@ class MigrateTest(MigrateCase):
 
     def test_a_failure_partway_restores_both_files(self):
         before = self.state()
-        opened = self.m.opened
+        opened, new_fernet = self.m.opened, self.m.new_fernet
+
+        def broken_once_written(env):
+            if env.get("ENCRYPTION_KEY"):
+                raise OSError("disk")
+            return new_fernet(env)
+
         for name, patch in [
-            ("before the rows change", mock.patch.object(self.m, "new_fernet", side_effect=OSError("disk"))),
+            ("after the .env write", mock.patch.object(self.m, "new_fernet", broken_once_written)),
             # The old rows open, and the re-encrypted ones do not.
             ("before the commit", mock.patch.object(self.m, "opened", lambda rows, key: opened(rows, key) if rows == before[1] else {})),
         ]:
@@ -171,6 +178,22 @@ class MigrateTest(MigrateCase):
                     code = 1
                 self.assertEqual(code, 1)
                 self.assert_unchanged(before)
+                self.assertTrue(list(self.repo.glob(".env.bak-*")))
+
+    def test_a_login_saved_during_the_backup_stops_it(self):
+        back_up_env = self.m.back_up_env
+
+        def save_meanwhile(*args):
+            self.save(OTHER, key_from(TOKEN))
+            return back_up_env(*args)
+
+        env = self.env.read_text()
+        with mock.patch.object(self.m, "back_up_env", save_meanwhile):
+            code, out = self.run_script("migrate")
+        self.assertEqual(code, 1)
+        self.assertIn("changed during the backup", out)
+        self.assertEqual(self.env.read_text(), env)
+        self.assertEqual(self.m.opened(self.rows(), key_from(TOKEN)), LOGINS)
 
     def test_a_running_bot_or_the_booking_window_stops_it(self):
         before = self.state()
@@ -227,11 +250,18 @@ class CheckTest(MigrateCase):
 
 class DropTokenTest(MigrateCase):
     def test_the_token_stays_until_the_new_key_opens_every_login(self):
-        before = self.state()
-        code, out = self.run_script("drop-token")
-        self.assertEqual(code, 1)
-        self.assertIn("the token stays", out)
-        self.assert_unchanged(before)
+        for name, setup in [
+            ("nothing migrated", lambda: None),
+            # A login only the token opens would be lost with it, even one no booking uses.
+            ("another user's login left behind", lambda: (self.run_script("migrate"), self.save(OTHER, key_from(TOKEN)))),
+        ]:
+            with self.subTest(name):
+                setup()
+                before = self.state()
+                code, out = self.run_script("drop-token")
+                self.assertEqual(code, 1)
+                self.assertIn("the token stays", out)
+                self.assert_unchanged(before)
 
     def test_the_token_stays_while_bot_py_still_needs_it(self):
         self.run_script("migrate")

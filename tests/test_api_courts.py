@@ -259,6 +259,12 @@ class CancelTest(CourtsCase):
         self.assertEqual((status, out["error"]), (409, "busy"))
         self.run_jobs.assert_not_awaited()
 
+    def test_a_free_court_is_cancelled_when_the_prompt_store_cannot_be_read(self):
+        with mock.patch.object(self.ps, "_state_now", side_effect=OSError("disk gone")):
+            status, out = self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})
+        self.assertEqual((status, out["ok"]), (200, True))
+        self.run_jobs.assert_awaited_once()
+
     def test_the_quiet_window_refuses_and_starts_nothing(self):
         self.quiet.return_value = True
         for path, body in (("/courts/cancel", {"date": "2026-12-18", "court": "5C"}), ("/courts/handoff", {"date": "2026-12-18", "court": "5C", "to": "Bo Chen"})):

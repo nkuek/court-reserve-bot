@@ -162,8 +162,9 @@ The next booking uses the new login, with no restart. `set` saves what you type 
 does not try it against CourtReserve. Without a terminal it reads two lines from
 stdin: the email, which may be empty to keep the saved one, then the password.
 
-Roster sync and the command-line scripts sign in with `EMAIL` and `PASSWORD`
-from `.env`, so change those too when they are the same account.
+Roster sync, cancels, hand-offs, and the command-line scripts sign in with `EMAIL` and
+`PASSWORD` from `.env`. When they are the same account, change those too, then restart
+the bot, but never from 19:40 to 20:15 Eastern. The bot reads `.env` only when it starts.
 
 At startup the bot checks that it can read each login its bookings need. If it
 cannot, it posts one notice to the Discord webhook and one to Clawd Office.
@@ -311,13 +312,13 @@ the session), the post goes out right away.
 
 Polls queued before this change still send as Yes/No polls.
 
-After a booking, the bot DMs whoever booked: "Are you playing?" with "I'm playing" and
-"I can't play" buttons. The booker starts signed up. "I can't play" takes them off the
-sign-up list, and the court stays booked. The buttons keep working after a restart, so a
-change of plans is one tap.
+After a booking, the bot stores an "Are you playing?" prompt and alerts Clawd Office, whose
+Courts panel shows it with "I'm playing" and "I can't play". The booker starts signed up.
+Prompts are kept in `data/booker_prompts.json`, so they outlast a restart.
 
-"I can't play" also opens a menu: keep the court, cancel it, or hand it to one of that
-day's sign-ups from the app, waitlist last. Cancelling asks to confirm, cancels the
+"I can't play" opens a menu: keep the court, cancel it, or hand it to one of that day's
+sign-ups from the app, waitlist last. The booker stays on the sign-up list until they pick,
+and each of the three takes them off it. Cancelling asks to confirm, cancels the
 reservation in CourtReserve with "Cancel" as the reason, and takes the court off the app.
 Handing off swaps the booker out of the reservation for the chosen player through Sub,
 after first taking them off it if roster sync already added them. If the reservation

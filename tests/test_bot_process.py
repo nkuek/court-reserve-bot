@@ -33,7 +33,7 @@ Path("data/stub_run.json").write_text(json.dumps(flags))
 print("===RESULT_JSON===" + json.dumps({"success": True, "date": "%s", "court": "Pickleball Court #7A (Bubble B)", "court_short": "#7A"}) + "===END_RESULT_JSON===")
 """
 
-# Saves a login and a one-time schedule due in two seconds, then runs the program as python bot.py does.
+# Saves a login and a one-time schedule due in four seconds, then runs the program as python bot.py does.
 # A finished scheduled run uploads its log to a public paste site, so the test turns that off.
 LAUNCH = """
 import sys
@@ -47,7 +47,7 @@ async def no_upload(log_content):
 
 bot.upload_log_to_paste = no_upload
 save_user_credentials(%d, "me@example.com", "stub-password")
-due = bot.now_eastern().replace(tzinfo=None) + timedelta(seconds=2)
+due = bot.now_eastern().replace(tzinfo=None) + timedelta(seconds=4)
 bot.save_schedule(discord_id=%d, task_type="book", day_of_week=due.weekday(), hour=due.hour, minute=due.minute,
                   params={"booking_time": "21:00", "duration": 2.0, "court": "5C,7A"}, run_at=due.isoformat(), one_time=True)
 bot.main()

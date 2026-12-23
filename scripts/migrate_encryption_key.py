@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Moves the saved CourtReserve logins to an ENCRYPTION_KEY, so the bot does not need DISCORD_BOT_TOKEN to open them.
 
-Run it from the bot's checkout on the bot Mac. Pipe it in, because an extra file there stops autodeploy:
-    ssh courtbot 'cd ~/projects/court-reserve-bot && .venv/bin/python - check' < scripts/migrate_encryption_key.py
+It works on the checkout on the bot Mac. Pipe it in, because an extra file there stops autodeploy:
+    scripts/remote.sh exec '.venv/bin/python - check' < scripts/migrate_encryption_key.py
 
 Commands:
     check       say which key opens the logins and what stands in the way, and change nothing
