@@ -956,9 +956,13 @@ async def start_bot() -> None:
     start_poll_dispatcher()
 
     loop = asyncio.get_running_loop()
-    _api_server = await asyncio.to_thread(
-        start_api_from_env, dict(os.environ), ADMIN_USER_IDS, lambda uid: make_api_backend(loop, uid),
-    )
+    try:
+        _api_server = await asyncio.to_thread(
+            start_api_from_env, dict(os.environ), ADMIN_USER_IDS, lambda uid: make_api_backend(loop, uid),
+        )
+    except Exception as e:
+        # Scheduled bookings do not need the API.
+        log.error(f"HTTP API not started: {e}")
     try:
         await check_saved_logins()
     except Exception as e:

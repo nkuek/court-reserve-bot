@@ -76,6 +76,19 @@ class RunFailureTest(ScheduleRoutesCase):
         self.notice.assert_not_called()
 
 
+class StartupTest(unittest.TestCase):
+    def test_an_api_that_cannot_start_leaves_the_scheduler_running(self):
+        self.assertTrue(hasattr(bot, "start_bot"), "bot.start_bot is missing")
+        with mock.patch.object(bot, "check_schedules") as scheduler, mock.patch.object(bot, "start_poll_dispatcher") as dispatcher, \
+             mock.patch.object(bot, "start_api_from_env", side_effect=OverflowError("port must be 0-65535")), \
+             mock.patch.object(bot, "check_saved_logins", mock.AsyncMock()) as logins, self.assertLogs(level="ERROR") as logs:
+            asyncio.run(bot.start_bot())
+        scheduler.start.assert_called_once_with()
+        dispatcher.assert_called_once_with()
+        logins.assert_awaited_once_with()
+        self.assertIn("port must be 0-65535", "\n".join(logs.output))
+
+
 class SweepTest(ScheduleRoutesCase):
     def test_the_sweep_replaces_a_timer_that_ended_early_and_leaves_a_live_one(self):
         broken, live = self.create(BODY)["id"], self.create({**BODY, "day": "sunday"})["id"]

@@ -180,6 +180,30 @@ class MigrateTest(MigrateCase):
                 self.assert_unchanged(before)
                 self.assertTrue(list(self.repo.glob(".env.bak-*")))
 
+    def test_an_interrupt_right_after_the_commit_keeps_the_new_key(self):
+        class InterruptedAfterCommit(sqlite3.Connection):
+            def execute(self, sql, *args):
+                result = super().execute(sql, *args)
+                if sql == "COMMIT":
+                    raise KeyboardInterrupt
+                return result
+
+        connect = sqlite3.connect
+        with mock.patch.object(self.m.sqlite3, "connect", lambda path, **kw: connect(path, factory=InterruptedAfterCommit, **kw)),              self.assertRaises(KeyboardInterrupt):
+            self.run_script("migrate")
+        # The new key is the only one that opens these rows.
+        self.assertEqual(self.m.opened(self.rows(), self.new_key()), LOGINS)
+
+    def test_a_login_only_a_schedule_uses_must_open_too(self):
+        with self.db() as con:
+            con.execute("INSERT INTO schedules VALUES (50, ?)", (OTHER,))
+        self.save(OTHER, Fernet(Fernet.generate_key()))
+        before = self.state()
+        code, out = self.run_script("migrate")
+        self.assertEqual(code, 1)
+        self.assertIn("does not open every login that bookings use", out)
+        self.assert_unchanged(before)
+
     def test_a_login_saved_during_the_backup_stops_it(self):
         back_up_env = self.m.back_up_env
 
