@@ -13,12 +13,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from discord.ext import tasks
-
 from constants import LOCAL_TZ
 from utils import signup_app
 from utils.alerts import send_alert
 from utils.discord import send_discord_notification
+from utils.loops import every
 
 log = logging.getLogger(__name__)
 
@@ -190,7 +189,7 @@ def _report(job: dict, result: dict) -> None:
         log.warning(f"Could not report Court {job['court']} on {job['date']} to the sign-up app: {e}")
 
 
-@tasks.loop(minutes=5)
+@every(minutes=5)
 async def sync_rosters():
     if _quiet_now():
         return

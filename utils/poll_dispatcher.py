@@ -10,10 +10,9 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
-from discord.ext import tasks
-
 from utils.alerts import send_alert, start as start_alert_sender
 from utils.discord import send_discord_notification
+from utils.loops import every
 from utils.poll_queue import due_polls, mark_attempt, mark_failed, mark_sent
 from utils import signup_app
 from utils.court_offers import post_offer, watch_offer_claims
@@ -31,7 +30,7 @@ SIGNUP_PIN_SECONDS = 7 * 24 * 3600
 SKIPPED_LINEUP_DATES = {"2026-11-06"}
 
 
-@tasks.loop(minutes=1)
+@every(minutes=1)
 async def dispatch_due_polls():
     now = datetime.now(timezone.utc)
     for poll in due_polls(now):
@@ -73,7 +72,7 @@ async def _post_once(key: tuple[str, str], text: str, mentions: list[str], mark)
     await asyncio.to_thread(mark)
 
 
-@tasks.loop(minutes=1)
+@every(minutes=1)
 async def relay_app_outbox():
     global _outbox_failing
     try:
@@ -100,7 +99,7 @@ async def relay_app_outbox():
         _outbox_failing = True
 
 
-@tasks.loop(hours=1)
+@every(hours=1)
 async def sync_group_members():
     try:
         members = await asyncio.to_thread(group_members)

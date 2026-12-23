@@ -13,12 +13,11 @@ import urllib.error
 from datetime import datetime
 from pathlib import Path
 
-from discord.ext import tasks
-
 from constants import LOCAL_TZ
 from utils import signup_app
 from utils.alerts import send_alert
 from utils.discord import send_discord_notification
+from utils.loops import every
 from utils.roster_loop import run_jobs
 from utils.whatsapp import group_messages, send_message
 
@@ -217,7 +216,7 @@ async def check_claims() -> None:
 _watch_failing = False
 
 
-@tasks.loop(seconds=5)
+@every(seconds=5)
 async def watch_offer_claims():
     global _watch_failing
     try:
