@@ -36,6 +36,7 @@ class StoreCase(unittest.TestCase):
         self.today = TODAY.replace(tzinfo=LOCAL_TZ)
         self.set_booker = mock.Mock()
         self.players = mock.Mock(return_value=PLAYERS)
+        self.rosters = mock.Mock(return_value=[])
         self.remove_court = mock.Mock()
         self.hand_off = mock.Mock()
         self.run_jobs = mock.AsyncMock(return_value=[{"status": "cancelled"}])
@@ -49,6 +50,7 @@ class StoreCase(unittest.TestCase):
             mock.patch.object(prompt_store, "now_eastern", self.now),
             mock.patch.object(signup_app, "set_booker_playing", self.set_booker),
             mock.patch.object(signup_app, "players", self.players),
+            mock.patch.object(signup_app, "rosters", self.rosters),
             mock.patch.object(signup_app, "remove_court", self.remove_court),
             mock.patch.object(signup_app, "hand_off_court", self.hand_off),
             mock.patch.object(roster_loop, "run_jobs", self.run_jobs),

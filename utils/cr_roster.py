@@ -11,6 +11,7 @@ from pathlib import Path
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 from constants import BASE_URL, ERROR_TOAST, LOCAL_TZ, ORG_ID, SCHEDULE_ID, get_browser
+from utils.direct_api import PLACEHOLDER_PLAYERS
 from utils.login import _attempt_login
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,10 @@ NO_NAME = "guest without a name"
 
 # CourtReserve rejects a doubles reservation with fewer players than this.
 MIN_PLAYERS = 4
+# The most players the sign-up app puts on one court.
+MAX_PLAYERS = 6
+# How CourtReserve may word a refusal of a full reservation. The pattern is a guess: no such refusal is on record.
+FULL_RE = re.compile(r"\bis full\b|\bmaximum\b.{0,40}\bplayers?\b|\bplayers?\b.{0,40}\bmaximum\b|(no more than|up to|at most) \d+ players?\b", re.I)
 
 IPHONE_UA = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 "
@@ -418,28 +423,100 @@ def cancel(page: Page, day: date, court: str, reason: str = "Cancel") -> dict:
     return {"status": "cancelled", "reservation": rid}
 
 
-def transfer(page: Page, day: date, court: str, to_cr_name: str) -> dict:
-    """Swaps this account out of its reservation for another member, to hand the court over.
+def _add_others(page: Page, rid: str, current: dict, target: dict, wanted: dict[str, str]) -> list[str]:
+    """Adds members (org id to CourtReserve name) in one save, and returns the org ids that did not fit.
 
-    Returns whether the reservation still sits under this account afterwards.
+    The same save takes the target off, because the Sub form only offers members who aren't on the reservation.
+    Placeholders fill in when that would leave too few players for CourtReserve to accept it.
+    """
+    others = [p for p in current["players"] if p["org"] != target["org"]]
+    taken = {p["org"] for p in others if not _placeholder(p)}
+    adds = [org for org in wanted if org not in taken]
+    # This account's own place goes to the target, so no other place is kept free.
+    fits = adds[:max(MAX_PLAYERS - len(taken), 0)]
+    while True:
+        keep = [{"org": org} for org in [*taken, *fits]]
+        remove = plan({**current, "players": others}, keep, hold=True)[0] if fits else []
+        out = [p["org"] for p in remove]
+        if len(others) < len(current["players"]):
+            out.append(target["org"])
+        if not out and not fits:
+            break
+        spare = [p["OrgMemberId"] for p in PLACEHOLDER_PLAYERS if p["OrgMemberId"] not in {o["org"] for o in others}]
+        short = max(MIN_PLAYERS - (len(current["players"]) - len(out) + len(fits)), 0)
+        try:
+            edit(page, rid, out, {**{org: wanted[org] for org in fits}, **{org: "Placeholder" for org in spare[:short]}})
+            break
+        except Rejected as e:
+            if not fits or isinstance(e, TooEarly) or not FULL_RE.search(e.message):
+                raise
+            log.warning(f"  Leaving {wanted[fits[-1]]} off a full reservation: {e.message}")
+            fits.pop()
+    if fits:
+        have = {p["org"] for p in current_players(page, rid)["players"]}
+        absent = [wanted[org] for org in fits if org not in have]
+        if absent:
+            raise RuntimeError(f"{', '.join(absent)} did not save on the reservation")
+    return adds[len(fits):]
+
+
+def _failed_transfer(page: Page, rid: str, day: date, court: str, error: Exception, before: dict, wanted: dict[str, str]) -> dict:
+    """The result of a transfer that stopped partway. It leaves out whatever could not be read back."""
+    result = {"status": "error", "reservation": rid, "error": str(error)}
+    try:
+        if find_reservation(page, day, court) != rid:
+            return {**result, "still_mine": False}
+        now = current_players(page, rid)
+        if not now["players"]:
+            return result
+    except Exception as e:
+        log.warning(f"  Could not read the reservation back after the failure: {e}")
+        return result
+    had = {p["org"] for p in before["players"]}
+    added = [wanted[p["org"]] for p in now["players"] if p["org"] in wanted and p["org"] not in had]
+    return {**result, "still_mine": any(p["member"] == now["self"] for p in now["players"]), "added": added}
+
+
+def transfer(page: Page, day: date, court: str, to_cr_name: str, players: list[dict] | None = None) -> dict:
+    """Adds the other players, then swaps this account out of its reservation for another member.
+
+    Returns whether the reservation still sits under this account afterwards, and which players were added,
+    skipped for having no CourtReserve match, or left off a full reservation. A failed add stops before the swap.
     """
     rid = find_reservation(page, day, court)
     if not rid:
         return {"status": "not_found"}
     current = current_players(page, rid)
+    if not current["players"]:
+        # An unreadable form otherwise passes for this account being off the reservation.
+        raise RuntimeError("Could not read the players on the reservation")
     me = next((p for p in current["players"] if p["member"] == current["self"]), None)
     if not me:
         return {"status": "already_out", "reservation": rid}
-    found, missing = resolve(page, rid, current["self"], [to_cr_name])
-    if missing:
+    players = players or []
+    names = [p["crName"] for p in players if p["crName"]]
+    found, missing = resolve(page, rid, current["self"], list(dict.fromkeys([to_cr_name, *names])))
+    if to_cr_name in missing:
         return {"status": "unmatched", "reason": missing[to_cr_name]}
     target = found[to_cr_name]
-    # The Sub form only offers members who aren't on the reservation yet.
-    if any(p["org"] == target["org"] for p in current["players"]):
-        edit(page, rid, [target["org"]], {})
-    swap(page, rid, me["org"], target["member"])
-    still_mine = find_reservation(page, day, court) == rid
-    after = current_players(page, rid) if still_mine else None
-    if after and not any(p["org"] == target["org"] for p in after["players"]):
-        raise RuntimeError(f"{to_cr_name} is not on the reservation after the swap")
-    return {"status": "transferred", "reservation": rid, "still_mine": still_mine}
+    skipped = [{"name": p["name"], "reason": missing.get(p["crName"], NO_NAME)} for p in players if p["crName"] not in found]
+    wanted = {found[n]["org"]: n for n in names if n in found and found[n]["org"] not in (me["org"], target["org"])}
+    had = {p["org"] for p in current["players"]}
+    try:
+        left_off = _add_others(page, rid, current, target, wanted)
+        swap(page, rid, me["org"], target["member"])
+        still_mine = find_reservation(page, day, court) == rid
+        after = current_players(page, rid) if still_mine else None
+        if after and not any(p["org"] == target["org"] for p in after["players"]):
+            raise RuntimeError(f"{to_cr_name} is not on the reservation after the swap")
+    except Exception as e:
+        log.exception("  The transfer stopped partway")
+        return {**_failed_transfer(page, rid, day, court, e, current, wanted), "skipped": skipped}
+    return {
+        "status": "transferred",
+        "reservation": rid,
+        "still_mine": still_mine,
+        "added": [n for org, n in wanted.items() if org not in had and org not in left_off],
+        "skipped": skipped,
+        "left_off": [wanted[org] for org in left_off],
+    }

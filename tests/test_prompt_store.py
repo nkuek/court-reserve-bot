@@ -104,7 +104,8 @@ class ActionTest(StoreCase):
         _, reply = self.run_actions("cant_play", ("handoff", "aNN"))
         self.assertEqual(reply["pending_action"], "handoff")
         self.assertEqual(reply["message"], "Handing court 5C on Sun 12/20 to Ann Lee in CourtReserve. This takes a minute.")
-        self.run_jobs.assert_awaited_once_with([{"action": "transfer", "date": DAY, "court": COURT, "to": "Ann Lee"}])
+        # Annie shares Ann's account, and Bo is waitlisted.
+        self.run_jobs.assert_awaited_once_with([{"action": "transfer", "date": DAY, "court": COURT, "to": "Ann Lee", "players": [{"name": "Cy", "crName": "Cy Park"}]}])
         self.set_booker.assert_called_once_with(DAY, False, COURT)
         self.hand_off.assert_called_once_with(DAY, COURT, "Ann Lee")
         p = self.stored()

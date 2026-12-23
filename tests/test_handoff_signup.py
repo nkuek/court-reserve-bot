@@ -22,6 +22,8 @@ class HandoffOutcomeTest(unittest.TestCase):
             mock.patch.dict(os.environ, APP_ENV),
             mock.patch.object(signup_app, "set_booker_playing", self.app.set_booker_playing),
             mock.patch.object(signup_app, "hand_off_court", self.app.hand_off_court),
+            mock.patch.object(signup_app, "rosters", return_value=[]),
+            mock.patch.object(signup_app, "players", return_value=[]),
         ):
             p.start()
             self.addCleanup(p.stop)

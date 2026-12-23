@@ -47,6 +47,7 @@ class CourtsCase(RoutesCase):
         self.set_booker = mock.Mock()
         self.real_set_booker = signup_app.set_booker_playing
         self.players = mock.Mock(return_value=PLAYERS)
+        self.rosters = mock.Mock(return_value=[])
         self.run_jobs = mock.AsyncMock(return_value=[{"status": "cancelled", "reservation": "r1"}])
         self.store_alerts = mock.Mock(return_value="id")
         self.quiet = mock.Mock(return_value=False)
@@ -58,6 +59,7 @@ class CourtsCase(RoutesCase):
             mock.patch.object(signup_app, "hand_off_court", self.hand_off),
             mock.patch.object(signup_app, "set_booker_playing", self.set_booker),
             mock.patch.object(signup_app, "players", self.players),
+            mock.patch.object(signup_app, "rosters", self.rosters),
             mock.patch.object(roster_loop, "run_jobs", self.run_jobs),
             mock.patch.object(prompt_store, "STORE_PATH", self.store),
             mock.patch.object(prompt_store, "send_alert", self.store_alerts),
@@ -295,7 +297,8 @@ class HandoffTest(CourtsCase):
     def test_a_transfer_off_the_account_records_the_new_booker(self):
         status, out = self.handoff({"status": "transferred", "reservation": "r1", "still_mine": False}, to=" Bo Chen ")
         self.assertEqual((status, out["ok"], out["status"], out["stillMine"]), (200, True, "transferred", False))
-        self.run_jobs.assert_awaited_once_with([{"action": "transfer", "date": "2026-12-20", "court": "7A", "to": "Bo Chen"}])
+        # Ann has no CourtReserve name on file, and Cy is waitlisted.
+        self.run_jobs.assert_awaited_once_with([{"action": "transfer", "date": "2026-12-20", "court": "7A", "to": "Bo Chen", "players": [{"name": "Ann", "crName": ""}]}])
         self.hand_off.assert_called_once_with("2026-12-20", "7A", "Bo Chen")
         self.assertEqual(len(self.notes()), 1)
 

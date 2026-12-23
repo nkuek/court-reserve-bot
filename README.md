@@ -215,7 +215,7 @@ Every request needs `Authorization: Bearer $COURTBOT_API_TOKEN`, or it gets a
 | `GET /courts?from=&to=` | Booked courts from the sign-up app as `{courts: [{date, start, end, court, bookedBy, takenBy, offered, players, waitlist, mine}]}`. `mine` is true when `bookedBy` matches `SIGNUP_BOOKER_NAME`, case-insensitively, so the court sits on the bot's CourtReserve account. Both dates are optional `YYYY-MM-DD`; the app defaults to today through 30 days on and refuses over 60. Each range is cached for 60 seconds. Without the `SIGNUP_*` vars it answers `{courts: [], configured: false}` |
 | `GET /courts/players?date=YYYY-MM-DD&court=6C` | Who a court can be handed to: everyone signed up for the session holding it, other than `SIGNUP_BOOKER_NAME` in any letter case, as `{players: [{name, crName, waitlisted}]}`, waitlist last. `crName` falls back to `name`. The date must be today through the booking window. Without the `SIGNUP_*` vars it answers `{players: [], configured: false}` |
 | `POST /courts/cancel` | `{date, court}`. Cancels the reservation in CourtReserve, takes the court off the sign-up app, and returns `{ok, status, message}` once the job ends, about a minute. 409 `busy` while another job holds the court, and `quiet_window` while scheduled bookings run |
-| `POST /courts/handoff` | `{date, court, to}`, where `to` is the player's CourtReserve name. Moves the reservation to them and returns `{ok, status, stillMine, message}`. On every `transferred`, the bot takes `SIGNUP_BOOKER_NAME` off the court's session in the sign-up app; when the reservation also leaves the account, the app records them as the court's booker. A sign-up app failure leaves `ok` true and adds a sentence to `message` saying what didn't update. Same 409s as cancel |
+| `POST /courts/handoff` | `{date, court, to}`, where `to` is the player's CourtReserve name. Adds the court's other players to the reservation, then moves it to them, and returns `{ok, status, stillMine, message}`. A failed add stops before the move, with `ok` false and the booker still the holder. `message` names who was added, skipped, or left off. On every `transferred`, the bot takes `SIGNUP_BOOKER_NAME` off the court's session in the sign-up app; when the reservation also leaves the account, the app records them as the court's booker. A sign-up app failure leaves `ok` true and adds a sentence to `message` saying what didn't update. Same 409s as cancel |
 | `POST /courts/leave` | `{date, court}`. Takes `SIGNUP_BOOKER_NAME` off the court's session in the sign-up app and returns `{ok: true, message}`. It runs no CourtReserve job, so the reservation stays, and the quiet window does not apply. 404 `not_found` when the app has no session for it, 502 `upstream` on any other app failure, and 503 `unavailable` without the `SIGNUP_*` vars |
 
 For `book` and `once`, `day`, `date`, and `time` say when the game is played,
@@ -320,8 +320,14 @@ Prompts are kept in `data/booker_prompts.json`, so they outlast a restart.
 sign-ups from the app, waitlist last. The booker stays on the sign-up list until they pick,
 and each of the three takes them off it. Cancelling asks to confirm, cancels the
 reservation in CourtReserve with "Cancel" as the reason, and takes the court off the app.
-Handing off swaps the booker out of the reservation for the chosen player through Sub,
-after first taking them off it if roster sync already added them. If the reservation
+Handing off first adds the court's other players to the reservation in one save, then swaps the
+booker out for the chosen player through Sub. That save also takes the chosen player off if
+roster sync already added them, with a placeholder in their place if the reservation would drop
+below four players. The others come from the court's own lineup once the app has
+drawn it, and from the session's sign-ups before that, without the waitlist. A player with no
+CourtReserve match is skipped, and players past six on the court are left off in sign-up order.
+The result and its alert name both. If CourtReserve refuses a player, or the sign-up list can't
+be read, the hand-off stops and the booker still holds the court. If the reservation
 stays under the bot's account, the bot keeps managing it. If it moves to the new player's
 account, the app records them as the court's booker, and the bot leaves it to them.
 
