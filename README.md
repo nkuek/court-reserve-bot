@@ -10,9 +10,8 @@ Automated booking scripts for CourtReserve using Playwright. Book courts with pr
 - **Date Selection**: Book for today, tomorrow, or up to 6 days in advance
 - **Wait Until**: Schedule scripts to run at a specific time (e.g., when booking windows open)
 - **Closing Time Handling**: Automatically adjusts duration if it would exceed facility closing time (23:00)
-- **Discord Bot**: Control everything via Discord slash commands
-- **Multi-User Support**: Each user can register their own credentials
-- **Scheduling**: Set up recurring bookings via Discord
+- **Background bot**: Runs the schedules and an HTTP API that the Courts panel in Clawd Office uses
+- **Scheduling**: Set up weekly and one-time bookings
 
 ## Prerequisites
 
@@ -64,8 +63,9 @@ PASSWORD=your-password
 # Optional: Discord webhook for notifications
 DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
 
-# Optional: Discord bot token (for running the bot)
-DISCORD_BOT_TOKEN=your_bot_token_here
+# Required for bot.py: the key that encrypts the saved login, and the user id the login and schedules belong to
+ENCRYPTION_KEY=...
+ADMIN_USER_IDS=...
 
 # Optional: Run browser in headless mode
 HEADLESS=false
@@ -116,7 +116,7 @@ python court_booking.py --time 21:00 --duration 2 --parallel --attempts 5
 > - `--parallel`: Spawns multiple Chrome instances that each fill out and submit the form. Uses more resources but doesn't rely on hardcoded form data.
 > - Neither flag: Sequential mode — tries courts one at a time in a single browser.
 >
-> Both the CLI and Discord bot default to waiting until 2 minutes before the reservation time. Use `--no-wait` for immediate execution.
+> Both the CLI and the HTTP API default to waiting until 2 minutes before the reservation time. Use `--no-wait`, or `wait: false` in the API, for immediate execution.
 
 ### Check Availability
 
@@ -128,44 +128,51 @@ python check_slots.py
 python check_slots.py --date tomorrow
 ```
 
-## Discord Bot
+## The bot
 
-Run bookings via Discord commands instead of the command line.
+`bot.py` is a background program with no chat client. It runs the schedules, the
+[HTTP API](#http-api), the [WhatsApp posts](#whatsapp-group-sign-up-post), and
+the roster sync. The Courts panel in Clawd Office is its screen.
 
 ### Setup
 
-1. **Create a Discord Application** at [Discord Developer Portal](https://discord.com/developers/applications)
-2. Add the bot token to your `.env`:
+1. Add an encryption key to `.env`. Keep it: without it, nobody can open the
+   saved login.
    ```bash
-   DISCORD_BOT_TOKEN=your_bot_token_here
+   python -c 'from cryptography.fernet import Fernet; print("ENCRYPTION_KEY=" + Fernet.generate_key().decode())' >> .env
    ```
-3. **Run the bot**:
+2. Set `ADMIN_USER_IDS` in `.env` to one number. The saved login and the
+   schedules are stored under it, so changing it later orphans them.
+3. Save the CourtReserve login, then start the bot:
    ```bash
+   python saved_login.py set
    python bot.py
    ```
 
-### Commands
+### Changing the CourtReserve password
 
-| Command                       | Description                        |
-| ----------------------------- | ---------------------------------- |
-| `/help`                       | Show all commands                  |
-| `/register`                   | Save your CourtReserve credentials |
-| `/unregister`                 | Delete your saved credentials      |
-| `/account`                    | View your registered email         |
-| `/check-availability`         | View available slots (with quick-book) |
-| `/book time:21:00 duration:2` | Book a court (court can be `5C,5D,6D`) |
-| `/book ... private:True`      | Book without listing it in the sign-up app or posting to the group |
-| `/cancel`                     | Cancel a running task              |
-| `/schedule list`              | View your scheduled tasks          |
-| `/schedule book`              | Schedule recurring court booking (also takes `private:True`) |
-| `/schedule once`              | Schedule a one-time court booking (also takes `private:True`) |
-| `/ping`                       | Check if bot is online             |
+On the bot Mac, run:
+
+```bash
+.venv/bin/python saved_login.py set     # asks for the email and password, and never prints them
+.venv/bin/python saved_login.py check   # says whether each saved login can be read
+```
+
+The next booking uses the new login, with no restart. `set` saves what you type and
+does not try it against CourtReserve. Without a terminal it reads two lines from
+stdin: the email, which may be empty to keep the saved one, then the password.
+
+Roster sync and the command-line scripts sign in with `EMAIL` and `PASSWORD`
+from `.env`, so change those too when they are the same account.
+
+At startup the bot checks that it can read each login its bookings need. If it
+cannot, it posts one notice to the Discord webhook and one to Clawd Office.
 
 ## HTTP API
 
-The bot serves a small HTTP API beside the Discord client, so Clawd Office can
-check courts, book, and answer booker prompts. Discord keeps working as before.
-The server runs on its own thread and never blocks the Discord client.
+The bot serves a small HTTP API, so Clawd Office can check courts, book, and
+answer booker prompts. The server runs on its own thread and never blocks the
+scheduler.
 
 Set these in `.env`:
 
@@ -173,11 +180,11 @@ Set these in `.env`:
 COURTBOT_API_TOKEN=...          # required: clients send it as a bearer token
 COURTBOT_API_PORT=8770          # optional, 8770 by default
 COURTBOT_API_HOST=0.0.0.0       # optional, every interface by default
-COURTBOT_API_DISCORD_ID=...     # optional: the Discord user whose login the API uses
+COURTBOT_API_DISCORD_ID=...     # optional: the user id whose login the API uses
 ```
 
 The server stays off while `COURTBOT_API_TOKEN` is unset, and the bot logs one
-line saying so. The API acts as one Discord user: it books with that user's
+line saying so. The API acts as one user: it books with that user's
 saved CourtReserve login. Without `COURTBOT_API_DISCORD_ID`, the bot uses the
 only id in `ADMIN_USER_IDS`. With neither, the server does not start, and the log
 says why. A port already in use also leaves the server off and the bot running.
@@ -193,7 +200,7 @@ Every request needs `Authorization: Bearer $COURTBOT_API_TOKEN`, or it gets a
 | `GET /health` | `{ok: true, version}`, where `version` is the short git SHA |
 | `GET /availability?date=YYYY-MM-DD` | Open courts by start time. Logs in to CourtReserve, takes up to 90 seconds, and caches each date for 60 seconds |
 | `POST /book` | `{date, time, duration, courts?, private?, wait?}`. Starts a booking and returns `{task_id}` |
-| `GET /tasks` | Running booking runs from any front end, and the last 20 finished |
+| `GET /tasks` | Running booking runs, from the API or a schedule, and the last 20 finished |
 | `POST /tasks/{id}/cancel` | Stops a running task and returns it |
 | `GET /prompts` | Unanswered booker prompts. `?all=1` adds answered ones |
 | `POST /prompts/{id}` | `{action, player?}`. Answers a booker prompt and returns its new state |
@@ -206,7 +213,7 @@ Every request needs `Authorization: Bearer $COURTBOT_API_TOKEN`, or it gets a
 | `DELETE /schedules/{id}` | Stops a run in flight and deletes the schedule. Returns `{ok: true}` |
 | `GET /courts?from=&to=` | Booked courts from the sign-up app as `{courts: [{date, start, end, court, bookedBy, takenBy, offered, players, waitlist, mine}]}`. `mine` is true when `bookedBy` matches `SIGNUP_BOOKER_NAME`, case-insensitively, so the court sits on the bot's CourtReserve account. Both dates are optional `YYYY-MM-DD`; the app defaults to today through 30 days on and refuses over 60. Each range is cached for 60 seconds. Without the `SIGNUP_*` vars it answers `{courts: [], configured: false}` |
 | `GET /courts/players?date=YYYY-MM-DD&court=6C` | Who a court can be handed to: everyone signed up for the session holding it, other than `SIGNUP_BOOKER_NAME` in any letter case, as `{players: [{name, crName, waitlisted}]}`, waitlist last. `crName` falls back to `name`. The date must be today through the booking window. Without the `SIGNUP_*` vars it answers `{players: [], configured: false}` |
-| `POST /courts/cancel` | `{date, court}`. Cancels the reservation in CourtReserve, takes the court off the sign-up app, and returns `{ok, status, message}` once the job ends, about a minute. 409 `busy` while a Discord or API job holds the court, and `quiet_window` while scheduled bookings run |
+| `POST /courts/cancel` | `{date, court}`. Cancels the reservation in CourtReserve, takes the court off the sign-up app, and returns `{ok, status, message}` once the job ends, about a minute. 409 `busy` while another job holds the court, and `quiet_window` while scheduled bookings run |
 | `POST /courts/handoff` | `{date, court, to}`, where `to` is the player's CourtReserve name. Moves the reservation to them and returns `{ok, status, stillMine, message}`. On every `transferred`, the bot takes `SIGNUP_BOOKER_NAME` off the court's session in the sign-up app; when the reservation also leaves the account, the app records them as the court's booker. A sign-up app failure leaves `ok` true and adds a sentence to `message` saying what didn't update. Same 409s as cancel |
 | `POST /courts/leave` | `{date, court}`. Takes `SIGNUP_BOOKER_NAME` off the court's session in the sign-up app and returns `{ok: true, message}`. It runs no CourtReserve job, so the reservation stays, and the quiet window does not apply. 404 `not_found` when the app has no session for it, 502 `upstream` on any other app failure, and 503 `unavailable` without the `SIGNUP_*` vars |
 
@@ -215,8 +222,8 @@ not when the bot runs. A booking run books the date 6 days ahead (`MAX_DAYS_AHEA
 the bot runs 6 days before the game, 5 minutes before the slot. A `book` for
 `{day: "monday", time: "20:00"}` runs every Tuesday at 19:55. The API takes no
 run time, and a `time` before 00:05 is refused, because its run would fall on
-the day before. A schedule made with Discord's `/schedule book` keeps the run
-time it was given, and reads back with that `run_time`.
+the day before. A schedule saved with its own run time
+keeps it, and reads back with that `run_time`.
 
 - `book`, weekly: `{day, time, duration, courts?, private?}`. `day` is a
   lowercase weekday. `courts` is a priority list of short names, empty or absent
@@ -273,8 +280,9 @@ What gets sent, by kind:
   Updated, Bot auto-deploy failed, a schedule's one-hour reminder, and a skipped
   scheduled run.
 - `booking_ok` and `booking_failed`: one per finished booking
-  run, whether Discord, a schedule, or the HTTP API started it. A cancelled run
-  sends none.
+  run, whether a schedule or the HTTP API started it. A cancelled run sends
+  none. `booking_failed` also covers a scheduled run that could not start and a
+  saved login that the bot cannot read.
 - `prompt`: the "Are you playing?" question after a booking.
 
 The bot process queues each alert in `data/alert_outbox.json`, so a queued
@@ -287,8 +295,9 @@ the alert. An alert still unsent after 24 hours is dropped with an error in the
 log. The Sign-up App Not Updated notice and the auto-deploy notice come from
 short-lived processes, so each makes one attempt and is not retried.
 
-Every notice still goes to the Discord webhook as before. The board's Mac
-sleeps, so Discord is the backup for failures.
+Failures also go to the Discord webhook, which needs no bot account. The board's
+Mac sleeps, so the webhook is the backup. Reminders, skipped runs, and the `prompt`
+question go to the board only.
 
 ## WhatsApp group sign-up post
 
@@ -526,10 +535,11 @@ host.
 
 ```
 .
-├── bot.py                    # Discord bot
+├── bot.py                    # Background bot: schedules and the HTTP API
 ├── constants.py              # Playwright browser setup
 ├── court_booking.py          # Court booking script
 ├── check_slots.py            # Check availability
+├── saved_login.py            # Save or check the login that bookings use
 ├── requirements.txt          # Python dependencies
 ├── scripts/
 │   └── remote.sh             # Drive the remote Mac deployment over SSH
@@ -541,9 +551,10 @@ host.
     ├── api/                  # HTTP API server and its link to the bot
     ├── booking_date.py       # Date selection
     ├── direct_api.py         # Direct HTTP API booking (no browser UI)
-    ├── discord.py            # Discord notifications
+    ├── discord.py            # Failure notices through a Discord webhook
     ├── exceptions.py         # Custom exceptions
     ├── login.py              # Login utility
+    ├── loops.py              # Repeats a coroutine on an interval
     ├── poll_dispatcher.py    # Sends queued WhatsApp polls when due
     ├── poll_queue.py         # SQLite queue of pending polls
     ├── task_registry.py      # Running and recent booking runs, for the API

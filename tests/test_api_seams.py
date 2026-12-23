@@ -122,7 +122,7 @@ class EndedRunTest(ScheduleRoutesCase):
             raise AssertionError("the ended process never closed its transport")
 
         proc = self.on_loop(run_to_the_end())
-        # run_scheduled_script keeps the entry until its finally, after the result DM and the booker prompt.
+        # run_scheduled_script keeps the entry until its finally, after the result alert and the booker prompt.
         bot._running_scheduled[self.sid] = (proc, "Court Booking (Scheduled)")
         # run_scheduled_task holds the id for the whole run, the result included. The set is absent before the fix.
         in_progress = getattr(bot, "_runs_in_progress", set())
@@ -142,22 +142,6 @@ class EndedRunTest(ScheduleRoutesCase):
         # This week's run is over. Its timer still owes Nick the result and the booker prompt, then moves to next week.
         self.assert_timer_left_running(timer)
 
-    def run_command(self, command, **kwargs):
-        interaction = mock.Mock()
-        interaction.user.id = API_USER
-        interaction.response.send_message = mock.AsyncMock()
-        with mock.patch.object(bot, "user_exists", return_value=True):
-            self.on_loop(command.callback(interaction, **kwargs))
-        return interaction.response.send_message.call_args.args[0]
-
-    def test_discord_says_an_ended_run_was_not_stopped(self):
-        self.ended_run()
-        reply = self.run_command(bot.schedule_cancel, schedule_id=self.sid)
-        self.assertNotIn("Cancelled running task", reply)
-        self.assertIn("already finished", reply)
-        reply = self.run_command(bot.schedule_remove, schedule_id=self.sid)
-        self.assertEqual(reply, f"✅ Schedule **#{self.sid}** has been removed.")
-
     def test_delete_after_the_script_exits_removes_the_schedule_and_keeps_the_result(self):
         self.ended_run()
         timer = bot._scheduled_tasks[self.sid]
@@ -175,15 +159,15 @@ class PausedRunTest(ScheduleRoutesCase):
 
     def test_the_sweep_lets_a_paused_schedules_run_finish(self):
         sid = self.create({"kind": "book", "day": "monday", "time": "20:00", "duration": 3})["id"]
-        fetching = threading.Event()
+        running = threading.Event()
 
-        async def slow_fetch(uid):
-            fetching.set()
+        async def slow_script(*args):
+            running.set()
             await asyncio.Event().wait()
 
-        for p in (mock.patch.object(bot.client, "fetch_user", slow_fetch), mock.patch.object(bot, "run_scheduled_script", mock.AsyncMock())):
-            p.start()
-            self.addCleanup(p.stop)
+        p = mock.patch.object(bot, "run_scheduled_script", slow_script)
+        p.start()
+        self.addCleanup(p.stop)
         row = dict(next(r for r in self.rows() if r["id"] == sid), discord_id=API_USER)
 
         async def start_run():
@@ -192,7 +176,7 @@ class PausedRunTest(ScheduleRoutesCase):
             return bot._scheduled_tasks[sid]
 
         run = asyncio.run_coroutine_threadsafe(start_run(), self.loop).result(5)
-        self.assertTrue(fetching.wait(5))
+        self.assertTrue(running.wait(5))
         self.assertEqual(self.call("POST", f"/schedules/{sid}/pause")[0], 200)
         # get_all_schedules leaves paused rows out, so the sweep finds no row for this run.
         self.on_loop(bot.check_schedules.coro())
@@ -200,17 +184,13 @@ class PausedRunTest(ScheduleRoutesCase):
         self.assertEqual((run.cancelling(), run.done()), (0, False))
 
 
-class DiscordCourtReadBackTest(ScheduleRoutesCase):
-    """A court typed into Discord's /schedule book, read back by GET /schedules."""
+class HashCourtReadBackTest(ScheduleRoutesCase):
+    """Courts saved as the club writes them, such as #7A, read back by GET /schedules."""
 
-    def test_courts_typed_with_a_hash_read_back_as_short_names(self):
-        interaction = mock.Mock()
-        interaction.user.id = API_USER
-        interaction.response.send_message = mock.AsyncMock()
-        with mock.patch.object(bot, "user_exists", return_value=True):
-            self.on_loop(bot.schedule_book.callback(interaction, day=1, run_time="07:00", booking_time="21:00", duration=2.0, court="#7A, #8b"))
-        [row] = self.rows()
-        self.assertEqual(self.listed(row["id"])["courts"], ["7A", "8B"])
+    def test_courts_saved_with_a_hash_read_back_as_short_names(self):
+        sid = user_store.save_schedule(discord_id=API_USER, task_type="book", day_of_week=1, hour=7, minute=0,
+                                       params={"booking_time": "21:00", "duration": 2.0, "court": "#7A, #8b"})
+        self.assertEqual(self.listed(sid)["courts"], ["7A", "8B"])
 
 
 class ReminderTest(unittest.TestCase):
@@ -219,14 +199,11 @@ class ReminderTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.user = mock.Mock()
-        self.user.send = mock.AsyncMock()
         self.alerts = mock.Mock(return_value="id")
         for p in (
             mock.patch.object(user_store, "_get_db_path", return_value=Path(tmp.name) / "users.db"),
             mock.patch.object(bot, "now_eastern", return_value=NOON),
             mock.patch.object(bot, "send_alert", self.alerts),
-            mock.patch.object(bot.client, "fetch_user", mock.AsyncMock(return_value=self.user)),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -248,8 +225,7 @@ class ReminderTest(unittest.TestCase):
         with mock.patch("asyncio.sleep", sleep), self.assertRaises(asyncio.CancelledError):
             asyncio.run(bot.schedule_next_run(sched))
         self.assertEqual(len(sleeps), 2, "the timer never reached the hour after its reminder")
-        alerts = [c for c in self.alerts.call_args_list if c.kwargs.get("alert_id", "").startswith("reminder-")]
-        return alerts + self.user.send.await_args_list
+        return [c for c in self.alerts.call_args_list if c.kwargs.get("alert_id", "").startswith("reminder-")]
 
     def test_a_paused_or_skipped_run_sends_no_reminder(self):
         for name, change in [
@@ -258,7 +234,6 @@ class ReminderTest(unittest.TestCase):
         ]:
             with self.subTest(name):
                 self.alerts.reset_mock()
-                self.user.send.reset_mock()
                 self.assertEqual(self.reminders_after(change), [])
 
 

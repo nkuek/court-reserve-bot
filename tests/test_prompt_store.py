@@ -14,14 +14,10 @@ class RecordTest(StoreCase):
         self.assertEqual((first["id"], first["stage"], first["answer"], first["pending_action"]), (PID, "playing", None, None))
         self.assertEqual(first["created_at"], "2026-12-16T10:00:00-05:00")
         self.assertTrue(first["message"])
-        self.ps.mark_answer(DAY, COURT, "kept")
+        self.run_actions("cant_play", "keep")
         again = self.ps.record_prompt(DAY, COURT)
         self.assertEqual(again["answer"], "kept")
         self.assertEqual(self.stored()["answer"], "kept")
-
-    def test_mark_answer_without_a_stored_prompt_does_nothing(self):
-        self.ps.mark_answer(DAY, COURT, "playing")
-        self.assertFalse(self.path.exists())
 
     def test_a_corrupt_store_starts_empty(self):
         self.path.parent.mkdir(parents=True)

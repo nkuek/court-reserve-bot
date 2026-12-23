@@ -117,7 +117,7 @@ case "$cmd" in
     ;;
 
   start)
-    # Two Discord clients on one token means every scheduled run fires twice,
+    # Two bots on one database means every scheduled run fires twice,
     # so refuse to start whenever any bot.py is already alive — including one
     # started by hand outside tmux, which `tmux has-session` would not see.
     existing=$(rsh "$BOT_PS_CMD"'; echo "$out"')

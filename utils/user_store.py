@@ -4,8 +4,6 @@ Encrypted user credential storage.
 Uses SQLite for storage and Fernet for encryption.
 """
 
-import base64
-import hashlib
 import os
 import sqlite3
 from pathlib import Path
@@ -13,24 +11,17 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 
 
+class MissingEncryptionKey(RuntimeError):
+    pass
+
+
 def _get_encryption_key() -> bytes:
-    """
-    Get or generate the encryption key.
-
-    Uses ENCRYPTION_KEY from environment, or generates one from a secret.
-    """
+    """The Fernet key that opens the saved logins, from ENCRYPTION_KEY."""
     key = os.environ.get("ENCRYPTION_KEY")
-
-    if key:
-        # Use provided key directly (must be valid Fernet key)
-        return key.encode()
-
-    # Generate key from bot token (deterministic)
-    bot_token = os.environ.get("DISCORD_BOT_TOKEN", "default-secret-key")
-    # Create a 32-byte key from the token using SHA256
-    key_bytes = hashlib.sha256(bot_token.encode()).digest()
-    # Fernet requires base64-encoded 32-byte key
-    return base64.urlsafe_b64encode(key_bytes)
+    if not key:
+        # A made-up key would save logins nobody can open later, and fail to open the ones saved now.
+        raise MissingEncryptionKey("ENCRYPTION_KEY is not set, so the saved logins cannot be opened. See .env.example.")
+    return key.encode()
 
 
 def _get_fernet() -> Fernet:
@@ -67,7 +58,7 @@ def save_user_credentials(discord_id: int, email: str, password: str) -> None:
     Save or update a user's credentials.
 
     Args:
-        discord_id: The user's Discord ID
+        discord_id: The user's id, the key of the users table
         email: The user's CourtReserve email
         password: The user's CourtReserve password (will be encrypted)
     """
@@ -96,7 +87,7 @@ def get_user_credentials(discord_id: int) -> tuple[str, str] | None:
     Get a user's decrypted credentials.
 
     Args:
-        discord_id: The user's Discord ID
+        discord_id: The user's id, the key of the users table
 
     Returns:
         Tuple of (email, password) or None if user not found
@@ -121,37 +112,11 @@ def get_user_credentials(discord_id: int) -> tuple[str, str] | None:
         conn.close()
 
 
-def delete_user_credentials(discord_id: int) -> bool:
-    """
-    Delete a user's credentials.
-
-    Args:
-        discord_id: The user's Discord ID
-
-    Returns:
-        True if deleted, False if user not found
-    """
+def saved_login_ids() -> list[int]:
+    """The user id of every saved login, readable or not."""
     conn = _get_connection()
     try:
-        cursor = conn.execute(
-            "DELETE FROM users WHERE discord_id = ?",
-            (discord_id,)
-        )
-        conn.commit()
-        return cursor.rowcount > 0
-    finally:
-        conn.close()
-
-
-def user_exists(discord_id: int) -> bool:
-    """Check if a user has registered credentials."""
-    conn = _get_connection()
-    try:
-        cursor = conn.execute(
-            "SELECT 1 FROM users WHERE discord_id = ?",
-            (discord_id,)
-        )
-        return cursor.fetchone() is not None
+        return [row[0] for row in conn.execute("SELECT discord_id FROM users ORDER BY discord_id")]
     finally:
         conn.close()
 
@@ -207,7 +172,7 @@ def save_schedule(
     Save a new scheduled task.
 
     Args:
-        discord_id: The user's Discord ID
+        discord_id: The user's id, the key of the users table
         task_type: Type of task ("book")
         day_of_week: 0=Monday, 1=Tuesday, ..., 6=Sunday
         hour: Hour (0-23)
@@ -388,44 +353,6 @@ def clear_schedule_skip(schedule_id: int) -> None:
 
 # ============== Admin Functions ==============
 
-def admin_get_all_schedules() -> list[dict]:
-    """
-    Get ALL schedules across all users (for admin use).
-
-    Returns:
-        List of schedule dicts including discord_id and all fields
-    """
-    import json
-    conn = _get_connection()
-    _init_schedules_table(conn)
-    try:
-        cursor = conn.execute("""
-            SELECT id, discord_id, task_type, day_of_week, hour, minute, enabled, last_run, params, skip_next, run_at, one_time
-            FROM schedules
-            ORDER BY discord_id, day_of_week, hour, minute
-        """)
-
-        schedules = []
-        for row in cursor.fetchall():
-            schedules.append({
-                "id": row[0],
-                "discord_id": row[1],
-                "task_type": row[2],
-                "day_of_week": row[3],
-                "hour": row[4],
-                "minute": row[5],
-                "enabled": bool(row[6]),
-                "last_run": row[7],
-                "params": json.loads(row[8]) if row[8] else None,
-                "skip_next": bool(row[9]) if row[9] is not None else False,
-                "run_at": row[10],
-                "one_time": bool(row[11]) if row[11] is not None else False,
-            })
-        return schedules
-    finally:
-        conn.close()
-
-
 def admin_delete_schedule(schedule_id: int) -> bool:
     """
     Delete a schedule by ID (admin only, no ownership check).
@@ -440,52 +367,5 @@ def admin_delete_schedule(schedule_id: int) -> bool:
         """, (schedule_id,))
         conn.commit()
         return cursor.rowcount > 0
-    finally:
-        conn.close()
-
-
-def admin_set_schedule_enabled(schedule_id: int, enabled: bool) -> bool:
-    """
-    Enable or disable a schedule by ID (admin only, no ownership check).
-
-    Returns:
-        True if updated, False if not found
-    """
-    conn = _get_connection()
-    try:
-        cursor = conn.execute("""
-            UPDATE schedules SET enabled = ? WHERE id = ?
-        """, (1 if enabled else 0, schedule_id))
-        conn.commit()
-        return cursor.rowcount > 0
-    finally:
-        conn.close()
-
-
-def admin_get_all_users() -> list[dict]:
-    """
-    Get all registered users (for admin use).
-
-    Returns:
-        List of user dicts with discord_id and email (decrypted)
-    """
-    conn = _get_connection()
-    try:
-        cursor = conn.execute("""
-            SELECT discord_id, email_encrypted FROM users
-        """)
-
-        fernet = _get_fernet()
-        users = []
-        for row in cursor.fetchall():
-            try:
-                email = fernet.decrypt(row[1].encode()).decode()
-            except:
-                email = "(decrypt error)"
-            users.append({
-                "discord_id": row[0],
-                "email": email,
-            })
-        return users
     finally:
         conn.close()

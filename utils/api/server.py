@@ -1,4 +1,4 @@
-"""Token-protected HTTP server on its own thread, so request handling never runs on the Discord client's loop."""
+"""Token-protected HTTP server on its own thread, so request handling never runs on the bot's loop."""
 
 import hmac
 import json
@@ -7,6 +7,7 @@ import re
 import subprocess
 import threading
 import time
+from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -170,8 +171,19 @@ def start_server(host: str, port: int, token: str, backend, version: str | None 
     return ApiServer(httpd, thread)
 
 
+def admin_ids_from_env(env: Mapping[str, str]) -> set[int]:
+    """The ids in ADMIN_USER_IDS, a comma-separated list. Entries that are not numbers are left out."""
+    ids = set()
+    for raw in (env.get("ADMIN_USER_IDS") or "").split(","):
+        try:
+            ids.add(int(raw.strip()))
+        except ValueError:
+            pass
+    return ids
+
+
 def resolve_discord_id(env: dict, admin_ids: set[int]) -> tuple[int | None, str]:
-    """The Discord user the API acts as, or None and the reason it can't pick one."""
+    """The user id the API acts as, which keys its login and schedules, or None and the reason it can't pick one."""
     raw = (env.get("COURTBOT_API_DISCORD_ID") or "").strip()
     if raw:
         try:
@@ -204,5 +216,5 @@ def start_from_env(env: dict, admin_ids: set[int], make_backend) -> ApiServer | 
     except OSError as e:
         log.error(f"HTTP API not started: could not bind {host}:{port}: {e}")
         return None
-    log.info(f"HTTP API listening on {host}:{server.port}, acting as Discord user {discord_id}")
+    log.info(f"HTTP API listening on {host}:{server.port}, acting as user {discord_id}")
     return server

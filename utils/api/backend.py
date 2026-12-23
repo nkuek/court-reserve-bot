@@ -178,8 +178,8 @@ class BotBackend:
     def _credentials(self) -> tuple[str, str]:
         creds = self.get_credentials(self.discord_id)
         if not creds:
-            log.warning(f"API: no CourtReserve login saved for Discord user {self.discord_id}")
-            raise ApiError("unavailable", "The bot has no CourtReserve login saved for the API user. Use /register in Discord.")
+            log.warning(f"API: no CourtReserve login saved for user {self.discord_id}")
+            raise ApiError("unavailable", "The bot has no CourtReserve login it can read for the API user. Save it with saved_login.py on the bot Mac.")
         return creds
 
     @staticmethod
@@ -291,7 +291,7 @@ class BotBackend:
             private=flags["private"], no_wait=not flags["wait"],
         )
         summary = f"Court Booking: {day.isoformat()} @ {hhmm} (Court: {court_display})"
-        return {"task_id": self._hop(self.start_task(cmd, "Court Booking", summary, self.discord_id))}
+        return {"task_id": self._hop(self.start_task(cmd, "Court Booking", summary))}
 
     # GET /tasks and POST /tasks/{id}/cancel
 

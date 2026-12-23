@@ -1,4 +1,4 @@
-"""Stores the "Are you playing?" prompts that follow a booking, so Discord and the HTTP API act on one record.
+"""Stores the "Are you playing?" prompts that follow a booking, for the HTTP API to list and answer.
 
 Stages and actions, from the API contract (contract-notes.md, "Prompts"):
 
@@ -16,8 +16,7 @@ cancel_note alert goes out. Success sets stage playing and answer cancelled or h
 returns the stage to cant_play_menu and leaves the answer as it was.
 
 Any action while pending_action is set raises busy. An action the stage does not allow raises bad_request.
-Discord's buttons share the claim: its cancel and hand-off take it through run_from_discord, and its other
-answers check busy_text first.
+The Courts routes share the claim: a cancel or hand-off they start takes it through _claim_court.
 """
 
 import asyncio
@@ -27,7 +26,6 @@ import os
 import threading
 import time
 import urllib.error
-from collections.abc import Awaitable, Callable
 from datetime import date, datetime
 from pathlib import Path
 
@@ -56,7 +54,7 @@ _lock = threading.Lock()
 _state: dict | None = None
 # Strong references, so a running cancel or hand-off job is not garbage collected.
 _jobs: set[asyncio.Task] = set()
-# Prompt ids of courts a Discord or Courts-route job holds, so a court with no stored prompt is guarded too.
+# Prompt ids of courts a Courts-route job holds, so a court with no stored prompt is guarded too.
 _held: set[str] = set()
 
 
@@ -83,7 +81,7 @@ def others(day: str, court: str) -> list[dict]:
 
 
 def _signups(players: list[dict]) -> list[dict]:
-    """The API's view of others(): one entry per CourtReserve name, as the Discord hand-off menu shows them."""
+    """The API's view of others(): one entry per CourtReserve name, because a hand-off goes to an account."""
     seen, out = set(), []
     for p in players:
         if p["crName"] in seen:
@@ -285,24 +283,6 @@ def record_prompt(day: str, court: str) -> dict:
         return dict(p)
 
 
-def mark_answer(day: str, court: str, answer: str | None, stage: str = "playing", message: str | None = None) -> None:
-    """Record an answer given in Discord. Does nothing when no prompt is stored for that court, and never raises."""
-    try:
-        _state_now()
-        pid = _id_for(day, court)
-        with _lock:
-            p = _state["prompts"].get(pid)
-            if p is None:
-                return
-            p["answer"], p["stage"] = answer, stage
-            if message:
-                p["message"] = message
-            _write_locked()
-        log.info(f"Booker prompt {pid} answered in Discord: stage {stage}, answer {answer}")
-    except Exception as e:
-        log.error(f"Could not record the Discord answer for {day} court {court}: {e}")
-
-
 async def _with_signups(p: dict) -> dict:
     """A copy of p with fresh signups, which the caller lets raise."""
     players = await asyncio.to_thread(others, p["session_date"], p["court"])
@@ -344,18 +324,6 @@ async def list_prompts(include_answered: bool = False) -> list[dict]:
 
 def _busy_text(p: dict) -> str:
     return f"The {p['pending_action']} of court {p['court']} is still running. Try again in a minute."
-
-
-def busy_text(day: str, court: str) -> str | None:
-    """The busy sentence while a cancel or hand-off holds the court's prompt, else None. Never raises."""
-    try:
-        _state_now()
-        with _lock:
-            p = _state["prompts"].get(_id_for(day, court))
-            return _busy_text(p) if p is not None and p.get("pending_action") else None
-    except Exception as e:
-        log.error(f"Could not read the booker prompt for {day} court {court}: {e}")
-        return None
 
 
 def _check(pid: str, action: str) -> dict:
@@ -493,11 +461,11 @@ async def _finish_job(pid: str, action: str, day: str, court: str, name: str | N
     return ok, text, result
 
 
-def _claim_for_discord(day: str, court: str, action: str) -> str:
-    """Claim the court for a job tapped in Discord or sent to POST /courts/*, and return its prompt id.
+def _claim_court(day: str, court: str, action: str) -> str:
+    """Claim the court for a job sent to POST /courts/*, and return its prompt id.
 
     Raises busy while another job holds the court, through its prompt or, when it has none, through _held.
-    A store failure only logs, so a broken file never stops the job, as mark_answer never raises.
+    A store failure only logs, so a broken file never stops the job.
     """
     pid = _id_for(day, court)
     try:
@@ -514,40 +482,15 @@ def _claim_for_discord(day: str, court: str, action: str) -> str:
     except PromptError:
         raise
     except Exception as e:
-        log.error(f"Could not claim booker prompt {pid} for the Discord {action}: {e}")
+        log.error(f"Could not claim booker prompt {pid} for the {action}: {e}")
         if pid in _held:
             raise PromptError("busy", f"A cancel or hand-off of court {court} is still running. Try again in a minute.") from e
     _held.add(pid)
     return pid
 
 
-async def run_from_discord(day: str, court: str, action: str, name: str | None, announce: Callable[[], Awaitable]) -> tuple[bool, str]:
-    """Run a cancel or hand-off tapped in Discord under the prompt's claim, as API jobs run. Returns (succeeded, sentence).
-
-    Raises PromptError busy, before announce runs, while another job holds the prompt. announce tells the booker the
-    job started. The job then clears the claim, saves the outcome, and sends the cancel_note alert.
-    """
-    pid = _claim_for_discord(day, court, action)
-    started = int(time.time())
-    try:
-        await announce()
-    except BaseException:
-        # No job starts, so the claim must go too.
-        log.warning(f"Booker prompt {pid}: could not tell Discord the {action} started, and it never ran")
-        _held.discard(pid)
-        try:
-            if pid in _state["prompts"]:
-                _save(pid, pending_action=None)
-        except Exception as e:
-            log.error(f"Booker prompt {pid}: could not clear the {action} claim: {e}")
-        raise
-    log.info(f"Booker prompt {pid}: started the Discord {action} job")
-    ok, text, _ = await _finish_job(pid, action, day, court, name, started)
-    return ok, text
-
-
 async def run_for_courts(day: str, court: str, action: str, name: str | None = None) -> dict:
-    """Run a cancel or hand-off from the API's Courts routes under Discord's claim, and wait for it.
+    """Run a cancel or hand-off from the API's Courts routes under the court's claim, and wait for it.
 
     Raises PromptError quiet_window inside the quiet window and busy while another job holds the court. Returns the
     CourtReserve job's result with ok and message added. The job runs as its own task, so a caller that stops
@@ -556,7 +499,7 @@ async def run_for_courts(day: str, court: str, action: str, name: str | None = N
     if _quiet_now():
         log.info(f"Courts route: refused the {action} of {court} on {day} inside the quiet window")
         raise _quiet_error()
-    pid = _claim_for_discord(day, court, action)
+    pid = _claim_court(day, court, action)
     log.info(f"Courts route: started the {action} of {court} on {day}" + (f" to {name}" if name else ""))
     task = asyncio.create_task(_finish_job(pid, action, day, court, name, int(time.time())))
     _jobs.add(task)

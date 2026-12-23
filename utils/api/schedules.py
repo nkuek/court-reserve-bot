@@ -51,7 +51,7 @@ def book_play_day(run_day: int) -> int:
 
 
 def once_run_at(play_date: date_cls, hour: int, minute: int) -> datetime:
-    """The naive Eastern run moment of a one-time booking, stored as /schedule once stores run_at."""
+    """The naive Eastern run moment of a one-time booking, in the form run_at is stored in."""
     run_hour, run_minute = run_clock(hour, minute)
     return datetime.combine(play_date - timedelta(days=MAX_DAYS_AHEAD), time_cls(run_hour, run_minute))
 
@@ -64,7 +64,7 @@ def courts_from_param(court: str | None, courts: list[tuple[str, str]]) -> list[
     for short, full in courts:
         lookup[short.upper()] = short
         lookup[full.upper()] = short
-    # Discord's /schedule book stores the court as typed, and people type "#7A" as the club writes it.
+    # Rows saved by the old Discord command hold the court as typed, such as "#7A", the way the club writes it.
     pieces = [p.strip() for p in court.split(",")]
     return [lookup.get(p.lstrip("#").strip().upper(), p) for p in pieces if p]
 
@@ -83,7 +83,7 @@ def next_run(row: dict, now: datetime) -> datetime | None:
     if not row.get("enabled", True):
         return None
     if row.get("one_time"):
-        # Both writers store run_at as naive Eastern wall-clock time.
+        # run_at is stored as naive Eastern wall-clock time.
         return as_eastern(datetime.fromisoformat(row["run_at"]))
     target = now.replace(hour=row["hour"], minute=row["minute"], second=0, microsecond=0)
     days_ahead = row["day_of_week"] - now.weekday()
@@ -95,7 +95,7 @@ def next_run(row: dict, now: datetime) -> datetime | None:
 
 
 def _hhmm(text: str) -> str:
-    # /schedule book accepts "9:00", which the contract writes "09:00".
+    # Rows saved by the old Discord command can hold "9:00", which the contract writes "09:00".
     hour, minute = text.split(":")
     return f"{int(hour):02d}:{int(minute):02d}"
 

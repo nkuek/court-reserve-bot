@@ -200,9 +200,9 @@ class CancelTest(CourtsCase):
         self.run_jobs.return_value = [{"status": "cancelled"}]
         self.assertTrue(self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})[1]["ok"])
 
-    def test_a_court_a_discord_job_holds_is_busy_and_starts_nothing(self):
+    def test_a_court_another_job_holds_is_busy_and_starts_nothing(self):
         self.ps.record_prompt("2026-12-18", "5C")
-        self.ps._claim_for_discord("2026-12-18", "5C", "handoff")
+        self.ps._claim_court("2026-12-18", "5C", "handoff")
         for path, body in (("/courts/cancel", {"date": "2026-12-18", "court": "5C"}), ("/courts/handoff", {"date": "2026-12-18", "court": "5C", "to": "Bo Chen"})):
             with self.subTest(path=path):
                 status, out = self.call("POST", path, body)
@@ -253,7 +253,7 @@ class CancelTest(CourtsCase):
         self.assertEqual(self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})[0], 200)
 
     def test_a_held_court_stays_busy_when_the_prompt_store_cannot_be_read(self):
-        self.ps._claim_for_discord("2026-12-18", "5C", "cancel")
+        self.ps._claim_court("2026-12-18", "5C", "cancel")
         with mock.patch.object(self.ps, "_state_now", side_effect=OSError("disk gone")):
             status, out = self.call("POST", "/courts/cancel", {"date": "2026-12-18", "court": "5C"})
         self.assertEqual((status, out["error"]), (409, "busy"))

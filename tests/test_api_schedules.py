@@ -248,8 +248,7 @@ class CreateTest(ScheduleRoutesCase):
 
     def scheduled_command(self, row) -> list[str]:
         run = mock.AsyncMock()
-        with mock.patch.object(bot, "run_scheduled_script", run), \
-             mock.patch.object(bot.client, "fetch_user", new=mock.AsyncMock(return_value=None)):
+        with mock.patch.object(bot, "run_scheduled_script", run):
             self.on_loop(bot.run_scheduled_task(dict(row, discord_id=API_USER)))
         return run.call_args.args[0]
 
@@ -332,9 +331,6 @@ class ManageTest(ScheduleRoutesCase):
 
     def test_cancel_and_delete_record_the_stopped_run_as_cancelled(self):
         self.spawn.plan["court_booking.py"] = ("", 0, True)
-        for p in (mock.patch.object(bot.client, "fetch_user", mock.AsyncMock(return_value=None)),):
-            p.start()
-            self.addCleanup(p.stop)
         other = self.create({"kind": "book", "day": "friday", "time": "18:00", "duration": 2})["id"]
         for sid, method, path in ((self.sid, "POST", f"/schedules/{self.sid}/cancel"), (other, "DELETE", f"/schedules/{other}")):
             row = dict(next(r for r in self.rows() if r["id"] == sid), discord_id=API_USER)
@@ -383,19 +379,18 @@ class ManageTest(ScheduleRoutesCase):
         self.assertIs(bot._scheduled_tasks[sid], timer)
         self.assertEqual(timer.cancelling(), 0)
 
-    def test_cancel_stops_a_run_that_is_waiting_on_discord(self):
-        # The timer has woken and run_scheduled_task is fetching the Discord user, before any process starts.
+    def test_cancel_stops_a_run_whose_process_is_still_starting(self):
+        # The timer has woken and run_scheduled_task is starting the script, before _running_scheduled lists it.
         sid = self.create({"kind": "book", "day": "tuesday", "time": "12:04", "duration": 2})["id"]
-        fetching = threading.Event()
+        starting = threading.Event()
 
-        async def slow_fetch(uid):
-            fetching.set()
+        async def slow_spawn(*cmd, **kwargs):
+            starting.set()
             await asyncio.Event().wait()
 
-        run_script = mock.AsyncMock()
-        for p in (mock.patch.object(bot.client, "fetch_user", slow_fetch), mock.patch.object(bot, "run_scheduled_script", run_script)):
-            p.start()
-            self.addCleanup(p.stop)
+        p = mock.patch("asyncio.create_subprocess_exec", slow_spawn)
+        p.start()
+        self.addCleanup(p.stop)
         row = dict(next(r for r in self.rows() if r["id"] == sid), discord_id=API_USER)
 
         async def start_run():
@@ -404,12 +399,15 @@ class ManageTest(ScheduleRoutesCase):
             return bot._scheduled_tasks[sid]
 
         run = asyncio.run_coroutine_threadsafe(start_run(), self.loop).result(5)
-        self.assertTrue(fetching.wait(5))
+        self.assertTrue(starting.wait(5))
         status, out = self.call("POST", f"/schedules/{sid}/cancel")
         self.assertEqual(status, 200, out)
         wait_for(run.done)
         self.assertTrue(run.cancelled())
-        run_script.assert_not_awaited()
+        # This week's run is the one that stopped, so the next one stays on.
+        row = next(r for r in self.rows() if r["id"] == sid)
+        self.assertEqual((row["skip_next"], row["last_run"]), (False, "2026-12-16"))
+        self.assertEqual((self.result_alerts(), self.notice.call_args_list), ([], []))
 
     def test_cancel_on_a_paused_schedule_leaves_the_run_after_resume(self):
         self.call("POST", f"/schedules/{self.sid}/pause")
@@ -464,7 +462,7 @@ class ManageTest(ScheduleRoutesCase):
         self.assertIn(theirs, bot._running_scheduled)
 
     def test_a_schedule_deleted_after_the_lookup_is_404(self):
-        # Discord's /schedule remove can delete the row while the route hops to the bot's loop.
+        # A one-time run that ends can delete the row while the route hops to the bot's loop.
         import dataclasses
 
         backend = self.srv._httpd.backend
@@ -505,26 +503,18 @@ class ManageTest(ScheduleRoutesCase):
         self.assertEqual((row["enabled"], row["skip_next"], row["last_run"]), (True, False, None))
 
 
-class DiscordReadBackTest(ScheduleRoutesCase):
-    def run_command(self, command, **kwargs):
-        interaction = mock.Mock()
-        interaction.user.id = API_USER
-        interaction.response.send_message = mock.AsyncMock()
-        with mock.patch.object(bot, "user_exists", return_value=True):
-            self.on_loop(command.callback(interaction, **kwargs))
-        return interaction.response.send_message
+class StoredRowTest(ScheduleRoutesCase):
+    """Rows the old Discord commands saved, whose run time need not sit five minutes before the slot."""
 
-    def test_a_discord_weekly_book_reads_back_with_its_own_run_time(self):
-        reply = self.run_command(bot.schedule_book, day=1, run_time="07:00", booking_time="21:00", duration=2.0, court="5C,6A")
-        self.assertIn("Booking Schedule Created", reply.call_args.kwargs["embed"].title)
-        [row] = self.rows()
-        listed = self.listed(row["id"])
+    def test_a_weekly_row_reads_back_with_its_own_run_time(self):
+        sid = user_store.save_schedule(discord_id=API_USER, task_type="book", day_of_week=1, hour=7, minute=0,
+                                       params={"booking_time": "21:00", "duration": 2.0, "court": "5C,6A", "private": False})
+        listed = self.listed(sid)
         self.assertEqual((listed["kind"], listed["day"], listed["time"]), ("book", "monday", "21:00"))
         self.assertEqual((listed["run_day"], listed["run_time"]), ("tuesday", "07:00"))
         self.assertEqual(listed["next_run"], "2026-12-22T07:00:00-05:00")
         self.assertEqual(listed["books_for"], "2026-12-28")
         self.assertEqual((listed["courts"], listed["duration"], listed["private"]), (["5C", "6A"], 2.0, False))
-        wait_for(lambda: [t for t in self.timers if t["id"] == row["id"]])
 
     def test_a_row_saved_before_the_private_option_reads_back(self):
         legacy = user_store.save_schedule(discord_id=API_USER, task_type="book", day_of_week=4, hour=7, minute=0,
@@ -532,45 +522,6 @@ class DiscordReadBackTest(ScheduleRoutesCase):
         old = self.listed(legacy)
         self.assertEqual((old["day"], old["time"], old["run_day"], old["run_time"]), ("thursday", "09:00", "friday", "07:00"))
         self.assertEqual((old["courts"], old["private"], old["duration"]), (["7A"], False, 1.5))
-
-    def test_discord_cancel_and_remove_still_reply_as_before(self):
-        self.run_command(bot.schedule_book, day=1, run_time="07:00", booking_time="21:00", duration=2.0)
-        sid = self.rows()[0]["id"]
-        proc = self.in_flight(sid)
-        reply = self.run_command(bot.schedule_cancel, schedule_id=sid)
-        self.assertIn("Cancelled running task", reply.call_args.args[0])
-        self.assertIn("Next run: Tuesday, Dec 22", reply.call_args.args[0])
-        self.assertEqual(proc.signals, ["terminate"])
-        once = self.create({"kind": "once", "date": "2026-12-26", "time": "21:00", "duration": 2})["id"]
-        self.in_flight(once)
-        reply = self.run_command(bot.schedule_cancel, schedule_id=once)
-        self.assertIn("Cancelled running task", reply.call_args.args[0])
-        # The restarted timer still knows it is one-time, so it deletes the schedule rather than run it weekly.
-        wait_for(lambda: [t for t in self.timers if t["id"] == once and t["last_run"] == "2026-12-16"])
-        restarted = [t for t in self.timers if t["id"] == once][-1]
-        self.assertEqual((bool(restarted["one_time"]), restarted["run_at"]), (True, "2026-12-20T20:55:00"))
-        # Runs Tuesday. Cancelled on Wednesday, it skips Tuesday Dec 22, so the next run is Dec 29.
-        other = self.create({"kind": "book", "day": "monday", "time": "20:00", "duration": 2})["id"]
-        reply = self.run_command(bot.schedule_cancel, schedule_id=other)
-        self.assertIn("Skipped this week's run", reply.call_args.args[0])
-        self.assertIn("Next run: Tuesday, Dec 29", reply.call_args.args[0])
-        # A one-time run whose timer woke a minute ago is starting: cancel stops it, not a later run.
-        due = user_store.save_schedule(discord_id=API_USER, task_type="book", day_of_week=2, hour=11, minute=59,
-                                       params={"booking_time": "12:04", "duration": 2.0, "court": "any"},
-                                       run_at="2026-12-16T11:59:00", one_time=True)
-        bot._runs_in_progress.add(due)
-        self.addCleanup(bot._runs_in_progress.discard, due)
-        self.run_command(bot.schedule_cancel, schedule_id=due)
-        row = next(r for r in self.rows() if r["id"] == due)
-        self.assertEqual((row["skip_next"], row["last_run"]), (False, "2026-12-16"))
-        self.run_command(bot.schedule_pause, schedule_id=other)
-        reply = self.run_command(bot.schedule_cancel, schedule_id=other)
-        self.assertIn("It is paused", reply.call_args.args[0])
-        self.assertIs(next(r for r in self.rows() if r["id"] == other)["skip_next"], True)
-        reply = self.run_command(bot.schedule_remove, schedule_id=sid)
-        self.assertEqual(reply.call_args.args[0], f"✅ Schedule **#{sid}** has been removed.")
-        reply = self.run_command(bot.schedule_pause, schedule_id=sid)
-        self.assertIn("not found", reply.call_args.args[0])
 
 
 if __name__ == "__main__":

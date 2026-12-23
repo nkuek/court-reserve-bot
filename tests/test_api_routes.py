@@ -5,7 +5,7 @@ import json
 import threading
 import time
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -140,20 +140,23 @@ class RoutesCase(unittest.TestCase):
         self.spawn = Spawner()
         self.alerts = mock.Mock(return_value="id")
         self.ask_booker = mock.AsyncMock()
+        self.notice = mock.Mock()
         self.now = NOON
         self.creds = ("me@example.com", "hunter2-secret")
         for p in (
             mock.patch("asyncio.create_subprocess_exec", self.spawn),
             mock.patch.object(bot, "send_alert", self.alerts),
             mock.patch.object(bot, "ask_booker", self.ask_booker),
-            # A failed Discord run posts its log to a public paste site.
+            mock.patch.object(bot, "send_discord_notification", self.notice),
+            # A scheduled run posts its log to a public paste site.
             mock.patch.object(bot, "upload_log_to_paste", mock.AsyncMock(return_value=None)),
             mock.patch.object(bot, "get_user_credentials", side_effect=lambda uid: self.creds if uid == API_USER else None),
             mock.patch.object(backend, "now_eastern", side_effect=lambda: self.now),
         ):
             p.start()
             self.addCleanup(p.stop)
-        self.addCleanup(bot.running_tasks.pop, API_USER, None)
+        # A run a test leaves held would stay here after its loop is gone.
+        self.addCleanup(bot._api_runs.clear)
 
         self.srv = server.start_server("127.0.0.1", 0, TOKEN, bot.make_api_backend(self.loop, API_USER), version="v")
         self.addCleanup(self.srv.stop)
@@ -166,8 +169,8 @@ class RoutesCase(unittest.TestCase):
 
     def finished(self, task_id):
         task = wait_for(lambda: (t := self.task(task_id)) and t["status"] != "running" and not self.reg.is_running(task_id) and t)
-        # The runner sends the alert and asks the booker after the registry records the end, then leaves running_tasks.
-        wait_for(lambda: all(task_id not in [r[0] for r in runs] for runs in list(bot.running_tasks.values())))
+        # The collector sends the alert and asks the booker after the registry records the end, then leaves _api_runs.
+        wait_for(lambda: not bot._api_runs)
         return task
 
     def result_alerts(self):
@@ -197,11 +200,8 @@ class BookTest(RoutesCase):
         self.assertEqual(task["kind"], "book")
         self.assertEqual(task["status"], "running")
         self.assertIn("2026-12-18 @ 21:00", task["summary"])
-        # Discord's /cancel and the admin views read running_tasks.
-        self.assertIn(out["task_id"], [t[0] for t in bot.running_tasks[API_USER]])
         proc.release()
         self.finished(out["task_id"])
-        wait_for(lambda: API_USER not in bot.running_tasks)
 
     def test_several_courts_become_a_priority_list_and_none_means_any(self):
         self.call("POST", "/book", {"date": "2026-12-16", "time": "09:30", "duration": 1.5, "courts": ["5c", "#7A"]})
@@ -298,8 +298,7 @@ class TaskEndTest(RoutesCase):
         for fact in ("Court 7A", "Fri 12/18", "9:00 PM", "2 hours"):
             self.assertIn(fact, alert.args[2])
         self.ask_booker.assert_awaited_once()
-        self.assertEqual(self.ask_booker.await_args.args[0], None)
-        self.assertEqual(self.ask_booker.await_args.args[1]["court_short"], "#7A")
+        self.assertEqual(self.ask_booker.await_args.args[0]["court_short"], "#7A")
 
     def test_a_failed_exit_is_failed_with_one_booking_failed_alert(self):
         task = self.run_book(NOT_BOOKED, 1)
@@ -344,11 +343,10 @@ class CancelTest(RoutesCase):
         status, out = self.call("POST", f"/tasks/{task_id}/cancel")
         self.assertEqual((status, out["error"]), (400, "bad_request"))
 
-    def test_a_discord_cancel_marks_the_task_cancelled(self):
+    def test_a_run_something_else_terminates_is_cancelled_and_sends_no_alert(self):
         self.spawn.plan["court_booking.py"] = ("", 0, True)
         task_id = self.call("POST", "/book", {"date": "2026-12-18", "time": "21:00", "duration": 2})[1]["task_id"]
-        # Discord's /cancel terminates the process it finds in running_tasks.
-        self.loop.call_soon_threadsafe(bot.running_tasks[API_USER][0][1].terminate)
+        self.loop.call_soon_threadsafe(self.spawn.calls[0][2].terminate)
         self.assertEqual(self.finished(task_id)["status"], "cancelled")
         self.assertEqual(self.result_alerts(), [])
 
@@ -460,7 +458,7 @@ class PromptTest(RoutesCase):
                 self.assertEqual((status, out["error"], out["message"]), (want, code, f"{code} message"))
                 self.assertEqual(out.get("retry_at"), err.retry_at)
 
-    def test_a_prompt_a_discord_job_holds_is_busy_and_stays_unchanged(self):
+    def test_a_prompt_a_courts_route_job_holds_is_busy_and_stays_unchanged(self):
         import tempfile
 
         from utils import prompt_store, signup_app
@@ -475,8 +473,8 @@ class PromptTest(RoutesCase):
         prompt_store._reset_for_tests()
         self.addCleanup(prompt_store._reset_for_tests)
         prompt_store.record_prompt("2026-12-20", "5C")
-        # The claim a Discord hand-off takes through run_from_discord before its job runs.
-        prompt_store._claim_for_discord("2026-12-20", "5C", "handoff")
+        # The claim POST /courts/handoff takes through run_for_courts before its job runs.
+        prompt_store._claim_court("2026-12-20", "5C", "handoff")
         before = path.read_text()
 
         for body in ({"action": "playing"}, {"action": "cant_play"}):
@@ -493,26 +491,12 @@ class PromptTest(RoutesCase):
                 self.assertEqual(self.call("POST", "/prompts/2026-12-20-5C", body)[0], 400)
 
 
-class DiscordRunTest(RoutesCase):
-    def test_a_slash_command_run_is_listed_and_alerts_once(self):
-        self.spawn.plan["court_booking.py"] = (NOT_BOOKED, 1, False)
-        cmd = [bot.get_python_path(), str(bot.get_script_dir() / "court_booking.py"), "--time", "21:00", "--duration", "2"]
-        user = mock.MagicMock(id=42, mention="<@42>")
-        user.send = mock.AsyncMock()
-        interaction = mock.MagicMock(user=user)
-        interaction.followup.send = mock.AsyncMock()
-        asyncio.run_coroutine_threadsafe(bot._run_script(interaction, cmd, "Court Booking", "Court Booking: Fri 12/18"), self.loop).result(15)
-        [task] = self.call("GET", "/tasks")[1]
-        self.assertEqual((task["kind"], task["summary"], task["status"]), ("book", "Court Booking: Fri 12/18", "failed"))
-        [alert] = self.result_alerts()
-        self.assertEqual(alert.args[0], "booking_failed")
-        self.assertEqual(alert.kwargs["alert_id"], f"task-{task['id']}")
-
+class ScheduledRunTest(RoutesCase):
     def test_a_scheduled_run_is_listed_with_its_schedule_and_alerts_once(self):
         self.spawn.plan["court_booking.py"] = (NOT_BOOKED, 1, False)
         cmd = [bot.get_python_path(), str(bot.get_script_dir() / "court_booking.py"), "--time", "21:00", "--duration", "2"]
         with mock.patch.object(bot, "now_eastern", return_value=datetime(2026, 12, 16, 19, 55, tzinfo=LOCAL_TZ)):
-            asyncio.run_coroutine_threadsafe(bot.run_scheduled_script(cmd, "Court Booking (Scheduled)", 42, None, 7), self.loop).result(15)
+            asyncio.run_coroutine_threadsafe(bot.run_scheduled_script(cmd, "Court Booking (Scheduled)", 7), self.loop).result(15)
         [task] = self.call("GET", "/tasks")[1]
         self.assertEqual(task["id"], "sched-7-20261216-1955")
         self.assertEqual(task["schedule_id"], 7)
@@ -522,41 +506,18 @@ class DiscordRunTest(RoutesCase):
         self.assertEqual(alert.args[0], "booking_failed")
 
 
-class OnReadyTest(unittest.TestCase):
-    def test_a_reconnect_does_not_start_a_second_server(self):
-        self.assertTrue(hasattr(bot, "_api_start_attempted"), "bot has no API start guard")
-        starts = []
-        with mock.patch.object(bot, "_api_start_attempted", False), mock.patch.object(bot, "_api_server", None), \
-             mock.patch.object(bot.tree, "sync", mock.AsyncMock(return_value=[])), \
-             mock.patch.object(bot.client, "add_dynamic_items"), \
-             mock.patch.object(bot, "check_schedules"), \
-             mock.patch.object(bot, "start_poll_dispatcher"), \
-             mock.patch.object(bot, "start_api_from_env", side_effect=lambda *a: starts.append(a) or "handle"):
-            async def twice():
-                await bot.on_ready()
-                await bot.on_ready()
-
-            asyncio.run(twice())
-            self.assertEqual(bot._api_server, "handle")
-        self.assertEqual(len(starts), 1)
-
-
 class ScheduleAlertTest(unittest.TestCase):
-    def test_reminder_and_skip_queue_info_alerts_beside_the_dms(self):
+    def test_reminder_and_skip_queue_info_alerts(self):
         now = datetime(2026, 12, 16, 12, 0, tzinfo=LOCAL_TZ)
         sched = {"id": 5, "discord_id": 42, "task_type": "book", "day_of_week": (now.weekday() + 3) % 7, "hour": 20,
                  "minute": 55, "params": {"booking_time": "21:00"}, "last_run": None}
-        user = mock.Mock()
-        user.send = mock.AsyncMock()
         alerts = mock.Mock(return_value="id")
         with mock.patch.object(bot, "now_eastern", return_value=now), \
              mock.patch("asyncio.sleep", mock.AsyncMock()), \
-             mock.patch.object(bot.client, "fetch_user", mock.AsyncMock(return_value=user)), \
              mock.patch.object(bot, "get_all_schedules", side_effect=[[sched], [{**sched, "skip_next": True}], []]), \
              mock.patch.object(bot, "clear_schedule_skip"), mock.patch.object(bot, "update_schedule_last_run"), \
              mock.patch.object(bot, "send_alert", alerts):
             asyncio.run(bot.schedule_next_run(sched))
-        self.assertEqual(user.send.await_count, 2)
         [reminder, skipped] = alerts.call_args_list
         self.assertEqual(reminder.args[0], "info")
         self.assertEqual(reminder.kwargs["alert_id"], "reminder-5-20261219")

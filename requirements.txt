@@ -3,11 +3,10 @@ playwright-stealth>=1.0.0
 python-dotenv>=1.0.0
 setuptools>=69.0.0
 typer>=0.9.0
-discord.py>=2.3.0
 cryptography>=42.0.0
 requests>=2.31.0
 httpx[http2]>=0.27.0
-# Floors for aiohttp (imported by bot.py and pulled in by discord.py) and for anyio and certifi (pulled in by httpx), set past the HIGH and CRITICAL CVEs osv-scanner reports below them.
+# Floors for aiohttp (imported by bot.py) and for anyio and certifi (pulled in by httpx), set past the HIGH and CRITICAL CVEs osv-scanner reports below them.
 aiohttp>=3.14.4
 anyio>=4.14.2
 certifi>=2026.10.18
