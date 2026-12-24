@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import sys
 import tempfile
 import unittest
 from datetime import datetime
@@ -224,6 +225,38 @@ class LateCancelTest(OneAlertCase):
         with self.cancel_after(BOOKED, 0):
             book_by_hand()
         self.assertEqual([a["kind"] for a in self.sent()], ["prompt"])
+
+    def stop_schedule(self, stop, output):
+        """Stop schedule 5 through stop while a real child process that printed output is still going."""
+        printed = Path(alerts.OUTBOX_PATH.parent) / "printed"
+        child = f"import pathlib, time; print({output!r}, flush=True); pathlib.Path({str(printed)!r}).touch(); time.sleep(60)"
+        sched = {"id": 5, "discord_id": 42, "enabled": 1, "last_run": None}
+
+        async def run():
+            spawned = asyncio.subprocess.create_subprocess_exec(sys.executable, "-c", child, stdout=-1, stderr=-2)
+            cmd = ["python", "court_booking.py", "--time", "20:00", "--duration", "2"]
+            with mock.patch("asyncio.create_subprocess_exec", mock.AsyncMock(return_value=await spawned)):
+                timer = bot._scheduled_tasks[5] = asyncio.create_task(bot.run_scheduled_script(cmd, "Court Booking", 5, REMINDER))
+                while not printed.exists():
+                    await asyncio.tasks.sleep(0.01)  # flake-lint: polls for the child's marker file
+            await stop(42, 5)
+            await asyncio.wait({timer}, timeout=10)
+
+        with mock.patch.object(bot, "_user_schedule", return_value=sched), mock.patch.object(bot, "delete_schedule", return_value=True), \
+             mock.patch.object(bot, "schedule_next_run", mock.AsyncMock()):
+            asyncio.run(asyncio.wait_for(run(), 30))
+        bot._scheduled_tasks.clear()
+        self.assertEqual([t["status"] for t in task_registry.list_tasks()], ["cancelled"])
+        return [(a["kind"], a.get("replaces")) for a in self.sent()]
+
+    def test_cancelling_the_schedule_after_its_script_booked_still_sends_the_question(self):
+        self.assertEqual(self.stop_schedule(bot.cancel_schedule, BOOKED), [("prompt", REMINDER)])
+
+    def test_deleting_the_schedule_after_its_script_booked_still_sends_the_question(self):
+        self.assertEqual(self.stop_schedule(bot.remove_schedule, BOOKED), [("prompt", REMINDER)])
+
+    def test_cancelling_the_schedule_before_its_script_booked_sends_nothing(self):
+        self.assertEqual(self.stop_schedule(bot.cancel_schedule, "Waiting for the window"), [])
 
     def test_a_cancelled_run_that_booked_nothing_sends_nothing(self):
         with self.cancel_after(NOT_BOOKED, -15):

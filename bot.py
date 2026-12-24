@@ -452,6 +452,9 @@ _running_scheduled: dict[int, tuple[asyncio.subprocess.Process, str]] = {}
 _runs_in_progress: set[int] = set()
 
 
+# How long a cancelled run waits for the rest of its script's output.
+OUTPUT_GRACE_S = 3
+
 # Schedule operations. The HTTP API calls these on the bot's loop. Each returns the stored schedule, or None
 # when the id is not the user's.
 
@@ -829,9 +832,23 @@ async def _run_scheduled_task(sched: dict, replaces: str | None):
         await run_scheduled_script(cmd, "Court Booking (Scheduled)", schedule_id, replaces)
 
 
+async def _output_so_far(process, collecting: asyncio.Task | None) -> str:
+    """What a stopped script printed before it ended, or nothing when it still runs or its output cannot be read."""
+    if collecting is None or process.returncode is None:
+        return ""
+    try:
+        # A browser the script started can hold the pipe open after the script ends, so this wait has a limit.
+        out, _ = await asyncio.wait_for(collecting, timeout=OUTPUT_GRACE_S)
+        return out.decode(errors="replace") if out else ""
+    except Exception as e:
+        log.warning(f"Could not read the output of a stopped script: {e!r}")
+        return ""
+
+
 async def run_scheduled_script(cmd: list[str], task_name: str, schedule_id: int, replaces: str | None = None):
     """Run a schedule's script to its end, then record the result, alert the booker, and upload the log."""
     task_id = f"sched-{schedule_id}-{now_eastern():%Y%m%d-%H%M}"
+    process = collecting = None
     try:
         env = os.environ.copy()
         env["HEADLESS"] = "true"
@@ -849,7 +866,9 @@ async def run_scheduled_script(cmd: list[str], task_name: str, schedule_id: int,
         _running_scheduled[schedule_id] = (process, task_name)
         task_registry.register(task_id, "book", task_name, process, schedule_id=schedule_id)
 
-        out, _ = await process.communicate()
+        # Shielded, because a cancel of this task would throw away a booking result the script already printed.
+        collecting = asyncio.create_task(process.communicate())
+        out, _ = await asyncio.shield(collecting)
         output = out.decode(errors="replace") if out else ""
         _finish_task(task_id, task_name, cmd, process.returncode, output, replaces=replaces)
         # The upload logs its link, which is where to find a past run's full output.
@@ -858,7 +877,8 @@ async def run_scheduled_script(cmd: list[str], task_name: str, schedule_id: int,
     except asyncio.CancelledError:
         # A schedule cancel or delete stops the process, then cancels this task while it waits.
         # Record the end here, or GET /tasks lists the run as running until the bot restarts.
-        _finish_task(task_id, task_name, cmd, None, "", cancelled=True)
+        output = await _output_so_far(process, collecting)
+        _finish_task(task_id, task_name, cmd, None, output, cancelled=True, replaces=replaces)
         raise
     except Exception as e:
         log.error(f"Error running scheduled script: {e}")
