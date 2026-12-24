@@ -122,7 +122,7 @@ class EndedRunTest(ScheduleRoutesCase):
             raise AssertionError("the ended process never closed its transport")
 
         proc = self.on_loop(run_to_the_end())
-        # run_scheduled_script keeps the entry until its finally, after the result alert and the booker prompt.
+        # run_scheduled_script keeps the entry until its finally, after the result alert.
         bot._running_scheduled[self.sid] = (proc, "Court Booking (Scheduled)")
         # run_scheduled_task holds the id for the whole run, the result included. The set is absent before the fix.
         in_progress = getattr(bot, "_runs_in_progress", set())
@@ -139,7 +139,7 @@ class EndedRunTest(ScheduleRoutesCase):
         status, out = self.call("POST", f"/schedules/{self.sid}/cancel")
         self.assertEqual(status, 200, out)
         self.assertIs(out["skip_next"], False)
-        # This week's run is over. Its timer still owes Nick the result and the booker prompt, then moves to next week.
+        # This week's run is over. Its timer still owes Nick the result, then moves to next week.
         self.assert_timer_left_running(timer)
 
     def test_delete_after_the_script_exits_removes_the_schedule_and_keeps_the_result(self):
