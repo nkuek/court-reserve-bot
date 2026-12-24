@@ -14,6 +14,7 @@ log = logging.getLogger(__name__)
 
 KINDS = ("booking_ok", "booking_failed", "prompt", "roster", "cancel_note", "info")
 OUTBOX_PATH = Path(__file__).resolve().parent.parent / "data" / "alert_outbox.json"
+REPLACES_MAX = 200
 BACKOFF_START_S = 30
 BACKOFF_MAX_S = 300
 MAX_AGE_S = 24 * 3600
@@ -39,7 +40,7 @@ def is_configured() -> bool:
 def _payload(alert: dict) -> dict:
     # The stored copy carries queued_at, which the board's contract has no field for.
     out = {k: alert[k] for k in ("id", "kind", "title", "body")}
-    for k in ("prompt_id", "actions"):
+    for k in ("prompt_id", "actions", "replaces"):
         if alert.get(k) is not None:
             out[k] = alert[k]
     return out
@@ -120,6 +121,19 @@ def _load_locked() -> dict:
     return _state
 
 
+def _known_locked(alert_id: str) -> bool:
+    state = _load_locked()
+    return any(a["id"] == alert_id for a in state["queue"] + state["delivered"])
+
+
+def is_known(alert_id: str) -> bool:
+    """True when the board has this alert or will get it. The outbox answers, so an alert sent before a restart counts."""
+    if not is_configured():
+        return False
+    with _lock:
+        return _known_locked(alert_id)
+
+
 def _ensure_thread_locked() -> None:
     global _thread, _stop
     if _thread is not None and _thread.is_alive():
@@ -158,8 +172,11 @@ def send_alert(
     alert_id: str | None = None,
     prompt_id: str | None = None,
     actions: list | None = None,
+    replaces: str | None = None,
 ) -> str | None:
-    """Queue an alert for Clawd Office. Returns its id, or None when alerts are off or the kind is invalid."""
+    """Queue an alert for Clawd Office. Returns its id, or None when alerts are off or the kind is invalid.
+
+    replaces is the id of an earlier alert, whose place on the phone this one takes."""
     try:
         if not is_configured():
             _log_off_once()
@@ -170,13 +187,19 @@ def send_alert(
         alert_id = alert_id or uuid.uuid4().hex
         with _lock:
             state = _load_locked()
-            if any(a["id"] == alert_id for a in state["queue"]) or any(d["id"] == alert_id for d in state["delivered"]):
+            if _known_locked(alert_id):
                 return alert_id
             alert = {"id": alert_id, "kind": kind, "title": title, "body": body, "queued_at": time.time()}
             if prompt_id is not None:
                 alert["prompt_id"] = prompt_id
             if actions is not None:
                 alert["actions"] = actions
+            if replaces is not None:
+                # The board refuses a bad id with a 400, which would drop the whole alert.
+                if isinstance(replaces, str) and 1 <= len(replaces) <= REPLACES_MAX:
+                    alert["replaces"] = replaces
+                else:
+                    log.error(f"Alert {alert_id} goes out without replaces: the id must be 1 to {REPLACES_MAX} characters")
             state["queue"].append(alert)
             _write_locked()
             _ensure_thread_locked()

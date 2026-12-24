@@ -45,7 +45,7 @@ It changes nothing. It prints the checkout, the commit, the number of uncommitte
 | `loop-offers` | A group reply takes an offered court, and the bot moves the reservation |
 | `restart` | The schedule and the saved login survive a restart |
 | `due-booking` | The schedule from `schedule-create` starts `court_booking.py` once, 0 to 5 seconds after its due time |
-| `due-booking-alerts` | The result and the "Are you playing?" question reach Clawd Office and `GET /prompts` |
+| `due-booking-alerts` | One alert with the result and the "Are you playing?" question reaches Clawd Office, and `GET /prompts` lists the question |
 | `upload-replaced`, `no-upload` | The run reached the log upload, and no real upload function ran |
 | `no-outside-calls` | The bot connected only to the stub's port and started no unexpected program |
 | `routes` | Every route in `ROUTES` is covered or skipped by name |

@@ -139,7 +139,8 @@ class RoutesCase(unittest.TestCase):
 
         self.spawn = Spawner()
         self.alerts = mock.Mock(return_value="id")
-        self.ask_booker = mock.AsyncMock()
+        # No prompt goes out, so each clean run sends its booking_ok alert.
+        self.ask_booker = mock.Mock(return_value=False)
         self.notice = mock.Mock()
         self.now = NOON
         self.creds = ("me@example.com", "hunter2-secret")
@@ -169,7 +170,7 @@ class RoutesCase(unittest.TestCase):
 
     def finished(self, task_id):
         task = wait_for(lambda: (t := self.task(task_id)) and t["status"] != "running" and not self.reg.is_running(task_id) and t)
-        # The collector sends the alert and asks the booker after the registry records the end, then leaves _api_runs.
+        # The collector sends the alert after the registry records the end, then leaves _api_runs.
         wait_for(lambda: not bot._api_runs)
         return task
 
@@ -297,8 +298,8 @@ class TaskEndTest(RoutesCase):
         self.assertIn("7A", alert.args[1])
         for fact in ("Court 7A", "Fri 12/18", "9:00 PM", "2 hours"):
             self.assertIn(fact, alert.args[2])
-        self.ask_booker.assert_awaited_once()
-        self.assertEqual(self.ask_booker.await_args.args[0]["court_short"], "#7A")
+        self.ask_booker.assert_called_once()
+        self.assertEqual(self.ask_booker.call_args.args[0]["court_short"], "#7A")
 
     def test_a_failed_exit_is_failed_with_one_booking_failed_alert(self):
         task = self.run_book(NOT_BOOKED, 1)
@@ -310,7 +311,7 @@ class TaskEndTest(RoutesCase):
         self.assertIn("1 request(s) timed out", body)
         self.assertEqual(body.count("Someone else booked the court"), 1)
         self.assertIn("too slow", body)
-        self.ask_booker.assert_not_awaited()
+        self.ask_booker.assert_not_called()
 
     def test_a_crash_with_no_result_json_reports_the_last_three_lines(self):
         self.run_book("one\ntwo\n\nthree\nfour\n", 2)
@@ -339,7 +340,7 @@ class CancelTest(RoutesCase):
         self.assertEqual(self.spawn.calls[0][2].signals, ["terminate"])
         self.assertEqual(self.finished(task_id)["status"], "cancelled")
         self.assertEqual(self.result_alerts(), [])
-        self.ask_booker.assert_not_awaited()
+        self.ask_booker.assert_not_called()
         status, out = self.call("POST", f"/tasks/{task_id}/cancel")
         self.assertEqual((status, out["error"]), (400, "bad_request"))
 

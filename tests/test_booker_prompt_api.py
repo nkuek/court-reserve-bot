@@ -1,6 +1,7 @@
 """The prompt a booking leaves behind: the stored record, the board alert, and the cancel wording."""
 
 import asyncio
+import inspect
 import unittest
 from unittest import mock
 
@@ -21,10 +22,11 @@ class AskBookerTest(StoreCase):
         self.addCleanup(p.stop)
 
     def ask(self, result):
-        asyncio.run(self.bp.ask_booker(result))
+        self.assertFalse(inspect.iscoroutinefunction(self.bp.ask_booker), "ask_booker must answer at once whether its alert went out")
+        return self.bp.ask_booker(result)
 
     def test_a_booking_records_the_prompt_and_queues_one_alert(self):
-        self.ask(dict(self.RESULT))
+        self.assertIs(self.ask(dict(self.RESULT)), True)
         self.assertEqual(self.stored()["stage"], "playing")
         self.assertIsNone(self.stored()["answer"])
         [call] = self.bp_alert.call_args_list

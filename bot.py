@@ -22,7 +22,7 @@ from dotenv import load_dotenv
 
 from constants import LOCAL_TZ, now_eastern
 from utils import task_registry
-from utils.alerts import send_alert
+from utils.alerts import is_known, send_alert
 from utils.api import start_from_env as start_api_from_env
 from utils.api.backend import BotBackend, masked
 from utils.api.schedules import ScheduleOps
@@ -270,23 +270,29 @@ def _flag_value(cmd: list[str], flag: str) -> str | None:
         return None
 
 
-def send_result_alert(task_id: str, task_name: str, summary: str, cmd: list[str], ok: bool, output: str) -> None:
-    """Queue one booking_ok or booking_failed alert for a finished run, with the court, the time, or the reasons."""
+def _asked_for(cmd: list[str]) -> tuple[str | None, str | None]:
+    """The time and the duration a run asked for, in words. The result JSON carries the court and date only."""
+    at, duration = _flag_value(cmd, "--time"), _flag_value(cmd, "--duration")
+    hours = float(duration) if duration else 0
+    return _format_12h(at) if at else None, f"{hours:g} hour{'' if hours == 1 else 's'}" if duration else None
+
+
+def send_result_alert(
+    task_id: str, task_name: str, summary: str, cmd: list[str], ok: bool, output: str, replaces: str | None = None
+) -> None:
+    """Queue one alert for a finished run: the booker prompt, or booking_ok when none went out, or booking_failed."""
     try:
         result = _parse_result_json(output)
+        at, length = _asked_for(cmd)
+        if ok and ask_booker(result, at.replace(":00", "") if at else None, length, replaces):
+            return
         if ok and result and result.get("success"):
             court = str(result.get("court_short", "?")).lstrip("#")
             title = f"Booked court {court}"
             body = f"Court {court}"
             if result.get("date"):
                 body += f" on {datetime.strptime(result['date'], '%Y-%m-%d'):%a %m/%d}"
-            # The result JSON carries the court and date only. The time and duration are what the run asked for.
-            if _flag_value(cmd, "--time"):
-                body += f" at {_format_12h(_flag_value(cmd, '--time'))}"
-            if _flag_value(cmd, "--duration"):
-                hours = float(_flag_value(cmd, "--duration"))
-                body += f" for {hours:g} hour{'' if hours == 1 else 's'}"
-            body += "."
+            body += f"{f' at {at}' if at else ''}{f' for {length}' if length else ''}."
         elif ok:
             title, body = f"{task_name} succeeded", f"{summary}."
         elif result:
@@ -302,17 +308,29 @@ def send_result_alert(task_id: str, task_name: str, summary: str, cmd: list[str]
         else:
             title = f"{task_name} failed"
             body = "\n".join([ln.strip() for ln in output.splitlines() if ln.strip()][-3:]) or "The run printed no output."
-        send_alert("booking_ok" if ok else "booking_failed", title, body, alert_id=f"task-{task_id}")
+        send_alert("booking_ok" if ok else "booking_failed", title, body, alert_id=f"task-{task_id}", replaces=replaces)
     except Exception as e:
         log.error(f"Could not build the result alert for task {task_id}: {e}")
 
 
-def _finish_task(task_id: str, task_name: str, cmd: list[str], returncode: int | None, output: str, cancelled: bool = False) -> str | None:
-    """Record a run's end and send its result alert. A cancelled run, or one already recorded, sends none."""
+def _finish_task(
+    task_id: str,
+    task_name: str,
+    cmd: list[str],
+    returncode: int | None,
+    output: str,
+    cancelled: bool = False,
+    replaces: str | None = None,
+) -> str | None:
+    """Record a run's end and send its one result alert. A run already recorded sends none."""
     task = task_registry.get(task_id)
     status = task_registry.finish(task_id, returncode, cancelled)
     if status in ("done", "failed"):
-        send_result_alert(task_id, task_name, task["summary"], cmd, status == "done", output)
+        send_result_alert(task_id, task_name, task["summary"], cmd, status == "done", output, replaces)
+    elif status == "cancelled" and (_parse_result_json(output) or {}).get("success"):
+        # The script booked the court before the cancel reached it, so Nick holds a court and has to hear of it.
+        log.warning(f"Task {task_id} was cancelled after it booked a court, so its booking alert goes out")
+        send_result_alert(task_id, task_name, task["summary"], cmd, True, output, replaces)
     return status
 
 
@@ -501,7 +519,7 @@ def skip_schedule(discord_id: int, schedule_id: int) -> dict | None:
 
 
 def _run_ended(schedule_id: int) -> bool:
-    """The run's script has exited, and run_scheduled_script is still sending its result and the booker prompt."""
+    """The run's script has exited, and run_scheduled_script is still sending its result alert."""
     entry = _running_scheduled.get(schedule_id)
     return entry is not None and entry[0].returncode is not None
 
@@ -636,6 +654,8 @@ async def schedule_next_run(sched: dict):
 
         day_name = DAY_NAMES[target_day]
 
+    # The run's outcome alert names this same id, to take the reminder's place on the phone.
+    reminder_id = f"reminder-{schedule_id}-{next_run:%Y%m%d}"
     log.info(f"Schedule #{schedule_id}: Next run at {next_run.strftime('%Y-%m-%d %H:%M:%S')} ({wait_seconds:.0f}s from now)")
 
     # Send reminder 1 hour before (if more than 1 hour away)
@@ -655,7 +675,7 @@ async def schedule_next_run(sched: dict):
                 "info",
                 f"Scheduled {sched['task_type']} #{schedule_id} runs in 1 hour",
                 reminder_body,
-                alert_id=f"reminder-{schedule_id}-{next_run:%Y%m%d}",
+                alert_id=reminder_id,
             )
 
         # Wait the remaining hour
@@ -694,7 +714,10 @@ async def schedule_next_run(sched: dict):
     else:
         log.info(f"⏰ Running scheduled task #{schedule_id} (precise trigger)")
         try:
-            await run_scheduled_task(current_sched)
+            # A restart can fall between the reminder and the run, so ask the outbox, not this timer's memory.
+            replaces = reminder_id if is_known(reminder_id) else None
+            log.info(f"Schedule #{schedule_id}: its outcome alert replaces {replaces or 'nothing, since no reminder went out'}")
+            await run_scheduled_task(current_sched, replaces)
             update_schedule_last_run(schedule_id, today_str)
             log.info(f"Schedule #{schedule_id} completed successfully")
         except Exception as e:
@@ -748,11 +771,11 @@ async def check_schedules():
             _scheduled_tasks[sched["id"]] = task
 
 
-async def run_scheduled_task(sched: dict):
-    """Run a scheduled task."""
+async def run_scheduled_task(sched: dict, replaces: str | None = None):
+    """Run a scheduled task. replaces is the id of the reminder this run sent, if it sent one."""
     _runs_in_progress.add(sched["id"])
     try:
-        await _run_scheduled_task(sched)
+        await _run_scheduled_task(sched, replaces)
     finally:
         _runs_in_progress.discard(sched["id"])
 
@@ -767,13 +790,13 @@ def read_login(discord_id: int) -> tuple[str, str] | None:
         return None
 
 
-async def notify_bot_failure(title: str, message: str, alert_id: str) -> None:
+async def notify_bot_failure(title: str, message: str, alert_id: str, replaces: str | None = None) -> None:
     """Tell Nick about a failure that no court_booking.py run reports: the webhook, then the board."""
     await asyncio.to_thread(send_discord_notification, message, title=title, success=False)
-    send_alert("booking_failed", title, message, alert_id=alert_id)
+    send_alert("booking_failed", title, message, alert_id=alert_id, replaces=replaces)
 
 
-async def _run_scheduled_task(sched: dict):
+async def _run_scheduled_task(sched: dict, replaces: str | None):
     schedule_id = sched["id"]
     params = sched.get("params") or {}
 
@@ -784,6 +807,7 @@ async def _run_scheduled_task(sched: dict):
             f"Schedule #{schedule_id} did not run",
             "The bot could not read the saved CourtReserve login. Run saved_login.py check on the bot Mac.",
             f"no-login-{schedule_id}-{now_eastern():%Y%m%d}",
+            replaces,
         )
         return
 
@@ -802,11 +826,11 @@ async def _run_scheduled_task(sched: dict):
             private=bool(params.get("private")),
             no_wait=True,
         )
-        await run_scheduled_script(cmd, "Court Booking (Scheduled)", schedule_id)
+        await run_scheduled_script(cmd, "Court Booking (Scheduled)", schedule_id, replaces)
 
 
-async def run_scheduled_script(cmd: list[str], task_name: str, schedule_id: int):
-    """Run a schedule's script to its end, then record the result, ask the booker, and upload the log."""
+async def run_scheduled_script(cmd: list[str], task_name: str, schedule_id: int, replaces: str | None = None):
+    """Run a schedule's script to its end, then record the result, alert the booker, and upload the log."""
     task_id = f"sched-{schedule_id}-{now_eastern():%Y%m%d-%H%M}"
     try:
         env = os.environ.copy()
@@ -827,9 +851,7 @@ async def run_scheduled_script(cmd: list[str], task_name: str, schedule_id: int)
 
         out, _ = await process.communicate()
         output = out.decode(errors="replace") if out else ""
-        _finish_task(task_id, task_name, cmd, process.returncode, output)
-        if process.returncode == 0:
-            await ask_booker(_parse_result_json(output))
+        _finish_task(task_id, task_name, cmd, process.returncode, output, replaces=replaces)
         # The upload logs its link, which is where to find a past run's full output.
         await upload_log_to_paste(output)
 
@@ -840,12 +862,12 @@ async def run_scheduled_script(cmd: list[str], task_name: str, schedule_id: int)
         raise
     except Exception as e:
         log.error(f"Error running scheduled script: {e}")
-        status = _finish_task(task_id, task_name, cmd, None, f"Bot error: {e}")
+        status = _finish_task(task_id, task_name, cmd, None, f"Bot error: {e}", replaces=replaces)
         if status == "failed":
             await asyncio.to_thread(send_discord_notification, f"Bot error: {e}", title=f"{task_name} failed", success=False)
         elif task_registry.get(task_id) is None:
             # The script never started, so it has no task to send a result alert for.
-            await notify_bot_failure(f"{task_name} failed", f"Bot error: {e}", f"error-{task_id}")
+            await notify_bot_failure(f"{task_name} failed", f"Bot error: {e}", f"error-{task_id}", replaces)
     finally:
         # Remove from running scheduled tasks tracking
         _running_scheduled.pop(schedule_id, None)
@@ -882,8 +904,6 @@ async def _collect_api_task(task_id: str, process, cmd: list[str], task_name: st
         output = out.decode(errors="replace") if out else ""
         status = _finish_task(task_id, task_name, cmd, process.returncode, output)
         log.info(f"[API] {task_name} task {task_id} ended {status} with exit code {process.returncode}")
-        if status == "done":
-            await ask_booker(_parse_result_json(output))
     except Exception as e:
         log.error(f"[API] {task_name} task {task_id} failed in the bot: {e}")
         _finish_task(task_id, task_name, cmd, None, f"Bot error: {e}")

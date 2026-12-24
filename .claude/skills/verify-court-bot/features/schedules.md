@@ -8,7 +8,7 @@ A person schedules a booking for a play date or for every week. The bot books th
 - `schedule-actions` pauses, resumes, skips, cancels, and deletes a weekly one.
 - `restart` keeps schedules across a restart.
 - `due-booking` runs the booking at its time.
-- `due-booking-alerts` sends the result and the question.
+- `due-booking-alerts` sends the result and the question in one alert.
 
 ## How to get to it (user POV)
 
@@ -23,7 +23,7 @@ Preconditions: none.
 - **Create.** `POST /schedules` with `kind: once`, a date eight days ahead, 21:00, and courts 5C and 7A. The stored run time is 20:55, six days before the play date.
 - **Change.** Each action on a weekly schedule changes `enabled` or `skip_next` in the database. A deleted schedule leaves the database and `GET /schedules`.
 - **Come due.** The script moves the one-time row's run time while the bot is stopped, then starts the bot. `court_booking.py` runs once with `--date latest`, `--courts 5C,7A`, and `--no-wait`. The one-time row is gone after the run.
-- **Alerts.** Clawd Office gets one `booking_ok` and one `prompt`, and `GET /prompts` lists the question.
+- **Alerts.** Clawd Office gets one `prompt` alert and no `booking_ok`. Its title names the court, the day, and the time, and asks the question. Its `replaces` is the run's reminder id, which the script marks as delivered while the bot is stopped. `GET /prompts` lists the question.
 
 ## Gotchas
 

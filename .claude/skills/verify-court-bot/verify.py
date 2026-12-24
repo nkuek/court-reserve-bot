@@ -581,6 +581,12 @@ def run_checks(run):
                 (due.isoformat(), due.weekday(), due.hour, due.minute, once["id"]),
             )
         db.close()
+        # The run is due in seconds, so its reminder counts as sent before the restart.
+        outbox = run.data / "alert_outbox.json"
+        state = json.loads(outbox.read_text())
+        once["reminder"] = f"reminder-{once['id']}-{due:%Y%m%d}"
+        state["delivered"].append({"id": once["reminder"], "at": time.time()})
+        outbox.write_text(json.dumps(state))
         run.boot()
         expect("schedules after a restart", [s["id"] for s in run.ok("GET", "/schedules")], [once["id"]])
         need("the saved login reads back after a restart", "login(s) that bookings use can be read" in run.wait("the login check", lambda: (t := run.log.read_text()) and "login(s)" in t and t))
@@ -609,10 +615,15 @@ def run_checks(run):
         pid = f"{eastern_day(6)}-5C"
         prompt = run.wait("the prompt alert", lambda: next(iter(stub.alerts("prompt")), None))
         expect("prompt alert", (prompt["prompt_id"], [a["id"] for a in prompt["actions"]]), (pid, ["playing", "cant_play"]))
-        booked = run.wait("the booking_ok alert", lambda: next((a for a in stub.alerts("booking_ok") if a["id"].startswith(f"task-sched-{once['id']}-")), None))
-        expect("alert title", booked["title"], "Booked court 5C")
+        day = datetime.strptime(eastern_day(6), "%Y-%m-%d")
+        expect("alert title", prompt["title"], f"Booked 5C, {day:%a %-m/%-d} at 9 PM. Are you playing?")
+        expect("the alert it replaces", prompt.get("replaces"), once["reminder"])
+        settle()
+        expect("prompt alerts", len(stub.alerts("prompt")), 1)
+        others = [a["id"] for kind in ("booking_ok", "booking_failed") for a in stub.alerts(kind) if a["id"].startswith(f"task-sched-{once['id']}-")]
+        expect("other alerts for the run", others, [])
         expect("GET /prompts", [(p["id"], p["stage"]) for p in run.ok("GET", "/prompts")], [(pid, "playing")])
-        return "Clawd Office gets the result and the question"
+        return "Clawd Office gets one alert, which says the court is booked, asks the question, and replaces the reminder"
 
     def upload_replaced():
         events = run.jsonl("verify_events.jsonl")

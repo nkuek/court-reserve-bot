@@ -145,7 +145,8 @@ class BotProcessTest(unittest.TestCase):
         self.assertEqual(flags[flags.index("--courts") + 1], "5C,7A")
 
         self.assertEqual(prompt["prompt_id"], f"{self.day}-7A")
-        self.assertIn("7A", self.alerts()["booking_ok"]["title"])
+        self.assertIn("Booked 7A", prompt["title"])
+        self.assertNotIn("booking_ok", self.alerts())
         self.assertEqual([p["id"] for p in self.get("/prompts")], [f"{self.day}-7A"])
         self.assertEqual([(t["status"], t["schedule_id"]) for t in self.get("/tasks")], [("done", 1)])
         self.wait_for("cleanup of the one-time schedule", lambda: self.get("/schedules") == [])

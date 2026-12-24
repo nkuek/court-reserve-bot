@@ -240,8 +240,8 @@ a 409 `quiet_window` with `retry_at`. A cached availability answer is still
 served. Task, schedule, and prompt listing work at all times, and so do the
 schedule changes.
 
-Each finished booking run sends one `booking_ok` or
-`booking_failed` [alert](#clawd-office-alerts) to Clawd Office.
+Each finished booking run sends one [alert](#clawd-office-alerts) to Clawd Office:
+`prompt`, `booking_ok`, or `booking_failed`.
 
 ```bash
 curl -H "Authorization: Bearer $COURTBOT_API_TOKEN" http://courtbot.local:8770/health
@@ -280,11 +280,32 @@ What gets sent, by kind:
 - `info`: WhatsApp Post Not Sent, Court Takeover Not Subbed, Sign-up App Not
   Updated, Bot auto-deploy failed, a schedule's one-hour reminder, and a skipped
   scheduled run.
-- `booking_ok` and `booking_failed`: one per finished booking
-  run, whether a schedule or the HTTP API started it. A cancelled run sends
-  none. `booking_failed` also covers a scheduled run that could not start and a
-  saved login that the bot cannot read.
-- `prompt`: the "Are you playing?" question after a booking.
+- `prompt`: a booked court and the "Are you playing?" question in one alert, with
+  the `playing` and `cant_play` actions. It is the only alert that booking sends.
+- `booking_ok`: a finished booking run that sent no `prompt`. That covers a
+  private booking, a bot with no sign-up app, a result with no court or date, a
+  prompt that could not be stored or queued, and a court booked again after
+  the board already got its question.
+- `booking_failed`: a failed booking run, a scheduled run that could not start,
+  and a saved login that the bot cannot read.
+
+Each finished run sends exactly one of these three, whether a schedule or the
+HTTP API started it. A cancelled run sends none, unless its script booked the
+court before the cancel reached it.
+
+Each alert is a JSON object with these fields:
+
+| Field | Value |
+| --- | --- |
+| `id` | The same for one event, however often the bot sends it |
+| `kind`, `title`, `body` | The kind from the list above, and the text |
+| `prompt_id`, `actions` | On `prompt` only: the stored prompt, and its buttons as `{id, label}` |
+| `replaces` | Optional. The id of an earlier alert, 1 to 200 characters |
+
+The board shows an alert with `replaces` in the earlier alert's place if the phone
+still has it, and as a new notice if not. A scheduled run's outcome alert replaces
+that run's reminder, `reminder-<schedule_id>-<YYYYMMDD>`. A booking started by hand
+sends no `replaces`, and neither does a run whose reminder never went out.
 
 The bot process queues each alert in `data/alert_outbox.json`, so a queued
 alert survives a restart, and a background thread delivers the queue in order.
@@ -312,8 +333,8 @@ the session), the post goes out right away.
 
 Polls queued before this change still send as Yes/No polls.
 
-After a booking, the bot stores an "Are you playing?" prompt and alerts Clawd Office, whose
-Courts panel shows it with "I'm playing" and "I can't play". The booker starts signed up.
+After a booking, the bot stores an "Are you playing?" prompt and sends Clawd Office one alert
+that says the court is booked and asks the question. The Courts panel shows the prompt with "I'm playing" and "I can't play". The booker starts signed up.
 Prompts are kept in `data/booker_prompts.json`, so they outlast a restart.
 
 "I can't play" opens a menu: keep the court, cancel it, or hand it to one of that day's
