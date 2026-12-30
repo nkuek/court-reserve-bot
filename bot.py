@@ -20,10 +20,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from constants import LOCAL_TZ, now_eastern
+from constants import LOCAL_TZ, MAX_DAYS_AHEAD, as_eastern, now_eastern
 from utils import task_registry
 from utils.alerts import is_known, send_alert
 from utils.api import start_from_env as start_api_from_env
+from utils.api import schedules as sched_map
 from utils.api.backend import BotBackend, masked
 from utils.api.schedules import ScheduleOps
 from utils.api.server import admin_ids_from_env, resolve_discord_id
@@ -247,6 +248,10 @@ def _parse_result_json(output: str) -> dict | None:
         return None
 
 
+def _is_too_early(reason: str) -> bool:
+    return "is only allowed to reserve up to" in reason.lower()
+
+
 def _friendly_failure_reason(reason: str) -> str:
     """Convert raw server error text into a user-friendly message."""
     r = reason.lower()
@@ -256,7 +261,7 @@ def _friendly_failure_reason(reason: str) -> str:
         return "Booking succeeded on another court (Prime Time limit reached)"
     if "read timed out" in r or "timed out" in r:
         return "Server was too slow to respond — may have gone through, check manually"
-    if "is only allowed to reserve up to" in r:
+    if _is_too_early(reason):
         return "Request fired too early — server rejected it (booking window not open yet)"
     if "already has a reservation" in r:
         return "You already have a reservation at this time"
@@ -278,9 +283,12 @@ def _asked_for(cmd: list[str]) -> tuple[str | None, str | None]:
 
 
 def send_result_alert(
-    task_id: str, task_name: str, summary: str, cmd: list[str], ok: bool, output: str, replaces: str | None = None
+    task_id: str, task_name: str, summary: str, cmd: list[str], ok: bool, output: str, replaces: str | None = None,
+    note: str | None = None,
 ) -> None:
-    """Queue one alert for a finished run: the booker prompt, or booking_ok when none went out, or booking_failed."""
+    """Queue one alert for a finished run: the booker prompt, or booking_ok when none went out, or booking_failed.
+
+    note is a sentence that opens the body of a booking_failed alert."""
     try:
         result = _parse_result_json(output)
         at, length = _asked_for(cmd)
@@ -302,12 +310,18 @@ def send_result_alert(
                 lines.append(f"Courts tried: {', '.join(c.lstrip('#') for c in result['courts_tried'])}.")
             if result.get("timed_out"):
                 lines.append(f"{result['timed_out']} request(s) timed out. The booking may have gone through, so check CourtReserve.")
-            reasons = list(dict.fromkeys(_friendly_failure_reason(r) for r in result.get("failure_reasons", [])))
+            raw = result.get("failure_reasons", [])
+            # The script sends some requests before the window opens on purpose, so their refusal is not the cause
+            # when a later request got another answer.
+            raw = [r for r in raw if not _is_too_early(r)] or raw
+            reasons = list(dict.fromkeys(_friendly_failure_reason(r) for r in raw))
             lines.extend(f"- {r}" for r in reasons[:3])
             body = "\n".join(lines) or f"{summary}."
         else:
             title = f"{task_name} failed"
             body = "\n".join([ln.strip() for ln in output.splitlines() if ln.strip()][-3:]) or "The run printed no output."
+        if note and not ok:
+            body = f"{note}\n{body}"
         send_alert("booking_ok" if ok else "booking_failed", title, body, alert_id=f"task-{task_id}", replaces=replaces)
     except Exception as e:
         log.error(f"Could not build the result alert for task {task_id}: {e}")
@@ -321,12 +335,13 @@ def _finish_task(
     output: str,
     cancelled: bool = False,
     replaces: str | None = None,
+    note: str | None = None,
 ) -> str | None:
     """Record a run's end and send its one result alert. A run already recorded sends none."""
     task = task_registry.get(task_id)
     status = task_registry.finish(task_id, returncode, cancelled)
     if status in ("done", "failed"):
-        send_result_alert(task_id, task_name, task["summary"], cmd, status == "done", output, replaces)
+        send_result_alert(task_id, task_name, task["summary"], cmd, status == "done", output, replaces, note)
     elif status == "cancelled" and (_parse_result_json(output) or {}).get("success"):
         # The script booked the court before the cancel reached it, so Nick holds a court and has to hear of it.
         log.warning(f"Task {task_id} was cancelled after it booked a court, so its booking alert goes out")
@@ -452,6 +467,9 @@ _running_scheduled: dict[int, tuple[asyncio.subprocess.Process, str]] = {}
 _runs_in_progress: set[int] = set()
 
 
+# Runs in progress whose schedule was paused, cancelled, or removed, so a failure sets no 9 PM try.
+_no_fallback: set[int] = set()
+
 # How long a cancelled run waits for the rest of its script's output.
 OUTPUT_GRACE_S = 3
 
@@ -500,9 +518,20 @@ def create_schedule(
     return sched
 
 
-def pause_schedule(discord_id: int, schedule_id: int) -> dict | None:
+async def _drop_fallback(discord_id: int, schedule_id: int) -> None:
+    """Stop the 9 PM try that a failed run of this schedule set, or would set when the run in progress fails."""
+    if schedule_id in _runs_in_progress:
+        _no_fallback.add(schedule_id)
+    for s in get_user_schedules(discord_id):
+        if (s["params"] or {}).get("fallback_for") == schedule_id:
+            log.info(f"Schedule #{schedule_id}: dropping its 9 PM try, schedule #{s['id']}")
+            await remove_schedule(discord_id, s["id"])
+
+
+async def pause_schedule(discord_id: int, schedule_id: int) -> dict | None:
     if not set_schedule_enabled(discord_id, schedule_id, False):
         return None
+    await _drop_fallback(discord_id, schedule_id)
     log.info(f"User {discord_id} paused schedule #{schedule_id}")
     return _user_schedule(discord_id, schedule_id)
 
@@ -557,6 +586,7 @@ async def cancel_schedule(discord_id: int, schedule_id: int) -> dict | None:
     sched = _user_schedule(discord_id, schedule_id)
     if not sched:
         return None
+    await _drop_fallback(discord_id, schedule_id)
     today_str = now_eastern().strftime("%Y-%m-%d")
     if _run_ended(schedule_id):
         # This week's run is over. Its timer sends the result, then records the run and waits for next week.
@@ -587,6 +617,7 @@ async def remove_schedule(discord_id: int, schedule_id: int) -> dict | None:
     sched = _user_schedule(discord_id, schedule_id)
     if not sched:
         return None
+    await _drop_fallback(discord_id, schedule_id)
     if _run_ended(schedule_id):
         # Leave the timer to send the ended run's result. It finds the row gone and stops there.
         log.info(f"Schedule #{schedule_id}: its run ended, so its result goes out after the removal")
@@ -622,6 +653,14 @@ async def schedule_next_run(sched: dict):
         if wait_seconds < 0:
             log.info(f"Schedule #{schedule_id} (one-time) is in the past, deleting")
             admin_delete_schedule(schedule_id)
+            if (sched.get("params") or {}).get("fallback_for"):
+                # An alert promised this try. It does not run late, because a try that a restart cut off may have booked.
+                send_alert(
+                    "booking_failed",
+                    "The 9 PM try has no result",
+                    "The try did not start at 8:55 PM, or a restart cut it off. Check CourtReserve for a court.",
+                    alert_id=f"missed-fallback-{schedule_id}",
+                )
             return
         day_name = next_run.strftime("%A")
         target_hour = next_run.hour
@@ -781,6 +820,7 @@ async def run_scheduled_task(sched: dict, replaces: str | None = None):
         await _run_scheduled_task(sched, replaces)
     finally:
         _runs_in_progress.discard(sched["id"])
+        _no_fallback.discard(sched["id"])
 
 
 def read_login(discord_id: int) -> tuple[str, str] | None:
@@ -797,6 +837,63 @@ async def notify_bot_failure(title: str, message: str, alert_id: str, replaces: 
     """Tell Nick about a failure that no court_booking.py run reports: the webhook, then the board."""
     await asyncio.to_thread(send_discord_notification, message, title=title, success=False)
     send_alert("booking_failed", title, message, alert_id=alert_id, replaces=replaces)
+
+
+# The courts close at 11 PM, which caps a 9 PM booking at two hours.
+FALLBACK_FROM, FALLBACK_TIME, FALLBACK_MAX_HOURS = "20:00", "21:00", 2.0
+
+
+def _plan_fallback(sched: dict, task_id: str, returncode: int | None, output: str) -> str | None:
+    """Save a 9 PM try when a failed 8 PM run surely booked nothing. Returns a sentence for the failure alert.
+
+    The try is a stored one-time schedule, so it survives a restart and the Courts panel lists it."""
+    params = sched.get("params") or {}
+    # court_booking.py exits with 1 on every failed booking. Other codes mean a cancel or a bad command.
+    if returncode != 1 or params.get("booking_time") != FALLBACK_FROM:
+        return None
+    if sched["id"] in _no_fallback or (task_registry.get(task_id) or {}).get("status") == "cancelled":
+        return None
+    result = _parse_result_json(output)
+    if result is None:
+        may_hold_court = "===REQUESTS_START===" in output
+    elif result.get("success"):
+        return None
+    else:
+        may_hold_court = bool(result.get("timed_out") or result.get("unclear"))
+    if may_hold_court:
+        log.warning(f"Schedule #{sched['id']}: no 9 PM try, because this run may have booked a court")
+        return "There is no 9 PM try, because this run may have booked a court. Check CourtReserve."
+    reasons = " ".join((result or {}).get("failure_reasons", [])).lower()
+    if "already has a reservation" in reasons or "restricted to 1 prime time" in reasons:
+        log.info(f"Schedule #{sched['id']}: no 9 PM try, because CourtReserve says the member has a reservation")
+        return None
+
+    now = now_eastern()
+    run_at = sched_map.once_run_at(now.date() + timedelta(days=MAX_DAYS_AHEAD), 21, 0)
+    if as_eastern(run_at) <= now:
+        log.warning(f"Schedule #{sched['id']}: no 9 PM try, because the run ended after {run_at:%H:%M}")
+        return None
+    for other in get_user_schedules(sched["discord_id"]):
+        if (other["params"] or {}).get("booking_time") != FALLBACK_TIME or other["skip_next"]:
+            continue
+        due = sched_map.next_run(other, now)
+        if due and due.date() == now.date():
+            log.info(f"Schedule #{sched['id']}: no 9 PM try, because schedule #{other['id']} books 9 PM tonight")
+            return "Another schedule already tries for 9 PM tonight."
+
+    hours = min(float(params.get("duration", FALLBACK_MAX_HOURS)), FALLBACK_MAX_HOURS)
+    fallback = create_schedule(
+        sched["discord_id"],
+        "book",
+        run_at.weekday(),
+        run_at.hour,
+        run_at.minute,
+        params={**params, "booking_time": FALLBACK_TIME, "duration": hours, "fallback_for": sched["id"]},
+        run_at=run_at.isoformat(),
+        one_time=True,
+    )
+    log.info(f"Schedule #{sched['id']}: saved a 9 PM try as schedule #{fallback['id']}, which runs at {run_at}")
+    return f"The bot tries again at 9 PM tonight, for {hours:g} hour{'' if hours == 1 else 's'} from 9 PM."
 
 
 async def _run_scheduled_task(sched: dict, replaces: str | None):
@@ -829,7 +926,8 @@ async def _run_scheduled_task(sched: dict, replaces: str | None):
             private=bool(params.get("private")),
             no_wait=True,
         )
-        await run_scheduled_script(cmd, "Court Booking (Scheduled)", schedule_id, replaces)
+        task_name = "Court Booking (9 PM try)" if params.get("fallback_for") else "Court Booking (Scheduled)"
+        await run_scheduled_script(cmd, task_name, schedule_id, replaces, sched)
 
 
 async def _output_so_far(process, collecting: asyncio.Task | None) -> str:
@@ -845,8 +943,12 @@ async def _output_so_far(process, collecting: asyncio.Task | None) -> str:
         return ""
 
 
-async def run_scheduled_script(cmd: list[str], task_name: str, schedule_id: int, replaces: str | None = None):
-    """Run a schedule's script to its end, then record the result, alert the booker, and upload the log."""
+async def run_scheduled_script(
+    cmd: list[str], task_name: str, schedule_id: int, replaces: str | None = None, sched: dict | None = None
+):
+    """Run a schedule's script to its end, then record the result, alert the booker, and upload the log.
+
+    With sched, a failed 8 PM booking also sets a 9 PM try."""
     task_id = f"sched-{schedule_id}-{now_eastern():%Y%m%d-%H%M}"
     process = collecting = None
     try:
@@ -870,7 +972,14 @@ async def run_scheduled_script(cmd: list[str], task_name: str, schedule_id: int,
         collecting = asyncio.create_task(process.communicate())
         out, _ = await asyncio.shield(collecting)
         output = out.decode(errors="replace") if out else ""
-        _finish_task(task_id, task_name, cmd, process.returncode, output, replaces=replaces)
+        note = None
+        if sched:
+            try:
+                note = _plan_fallback(sched, task_id, process.returncode, output)
+            except Exception as e:
+                # The result alert still has to go out.
+                log.error(f"Schedule #{schedule_id}: could not set a 9 PM try: {e}")
+        _finish_task(task_id, task_name, cmd, process.returncode, output, replaces=replaces, note=note)
         # The upload logs its link, which is where to find a past run's full output.
         await upload_log_to_paste(output)
 

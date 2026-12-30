@@ -19,14 +19,14 @@ RUN_LEAD = timedelta(minutes=5)
 class ScheduleOps:
     """The bot's schedule operations, passed in because bot.py runs as __main__.
 
-    create, pause, resume, and skip are plain functions, and cancel and remove are coroutines. These run on
+    create, resume, and skip are plain functions, and pause, cancel, and remove are coroutines. These run on
     the bot's loop. Each but create returns the schedule, or None when the id is not the given user's.
     list_rows and is_running only read, so they run on the HTTP thread.
     """
 
     list_rows: Callable[[int], list[dict]]
     create: Callable[..., dict]
-    pause: Callable[[int, int], dict | None]
+    pause: Callable[[int, int], Awaitable[dict | None]]
     resume: Callable[[int, int], dict | None]
     skip: Callable[[int, int], dict | None]
     cancel: Callable[[int, int], Awaitable[dict | None]]

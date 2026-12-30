@@ -164,7 +164,7 @@ stdin: the email, which may be empty to keep the saved one, then the password.
 
 Roster sync, cancels, hand-offs, and the command-line scripts sign in with `EMAIL` and
 `PASSWORD` from `.env`. When they are the same account, change those too, then restart
-the bot, but never from 19:40 to 20:15 Eastern. The bot reads `.env` only when it starts.
+the bot, but never from 19:40 to 20:15 or from 20:40 to 21:15 Eastern. The bot reads `.env` only when it starts.
 
 At startup the bot checks that it can read each login its bookings need. If it
 cannot, it posts one notice to the Discord webhook and one to Clawd Office.
@@ -233,7 +233,22 @@ keeps it, and reads back with that `run_time`.
   `date`, and a run moment that has passed is a 400: use `POST /book` for a date
   inside the booking window. The bot deletes a `once` after it runs.
 
-From 19:40 to 20:15 Eastern, scheduled bookings race for courts, and the bot
+When a scheduled 8 PM booking gets no court, the bot saves a `once` for 9 PM on
+the same date. It runs at 20:55 that night, with the same courts and `private`
+flag, for the same duration up to two hours, because the courts close at 11 PM.
+The failure alert says that the 9 PM try is coming.
+
+- A restart keeps it. If the bot is down at 20:55 or restarts during the try,
+  the try does not run again, and a `booking_failed` alert says to check CourtReserve.
+- Pausing, cancelling, or deleting the 8 PM schedule stops it, and so does
+  cancelling the `once` itself. Skip acts on the next 8 PM run and leaves it.
+- There is none when the 8 PM run may have booked a court: a request timed out,
+  got a gateway error or an unreadable reply, or the script died after its
+  requests began. There is also none when CourtReserve says that the member
+  already has a reservation, or when another schedule books 9 PM that night.
+
+From 19:40 to 20:15 Eastern, and again from 20:40 to 21:15 for the 9 PM tries,
+scheduled bookings race for courts, and the bot
 refuses every call that would log in to CourtReserve: `/availability`, `/book`,
 and the prompt actions `confirm_cancel` and `handoff`. Those get
 a 409 `quiet_window` with `retry_at`. A cached availability answer is still
@@ -287,7 +302,7 @@ What gets sent, by kind:
   prompt that could not be stored or queued, and a court booked again after
   the board already got its question.
 - `booking_failed`: a failed booking run, a scheduled run that could not start,
-  and a saved login that the bot cannot read.
+  a 9 PM try that the bot missed, and a saved login that the bot cannot read.
 
 Each finished run sends exactly one of these three, whether a schedule or the
 HTTP API started it. A cancelled run sends none, unless its script booked the
@@ -368,7 +383,7 @@ the bot leaves that player off and saves the rest. Names map to members by
 exact search, and the bot's favorites break ties between members who share a name. Matches are
 cached in `data/cr_members.json`. Unmatched names and failures go to Discord once per lineup.
 Each sync also reports who missed the reservation to the sign-up app, which shows it on the lineup.
-The loop skips 19:40 to 20:15 so it never logs in during the 19:55 bookings.
+The loop skips 19:40 to 20:15 and 20:40 to 21:15, so it never logs in during the 19:55 bookings or their 20:55 tries.
 
 When sign-ups close, the app keeps only as many courts as its sign-ups fill at four players
 each, guests included, and drops the latest-added courts first. The same loop cancels each
@@ -532,7 +547,7 @@ it would use.
 
 The job refuses, and retries on the next poll, in three cases:
 
-- Inside the quiet window from `utils/roster_loop.py` (19:40 to 20:15 Eastern).
+- Inside a quiet window from `utils/roster_loop.py` (19:40 to 20:15 and 20:40 to 21:15 Eastern).
 - While a `court_booking.py` process runs, because a restart kills it.
 - When the checkout has uncommitted changes.
 

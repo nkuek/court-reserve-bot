@@ -25,6 +25,10 @@ Preconditions: none.
 - **Come due.** The script moves the one-time row's run time while the bot is stopped, then starts the bot. `court_booking.py` runs once with `--date latest`, `--courts 5C,7A`, and `--no-wait`. The one-time row is gone after the run.
 - **Alerts.** Clawd Office gets one `prompt` alert and no `booking_ok`. Its title names the court, the day, and the time, and asks the question. Its `replaces` is the run's reminder id, which the script marks as delivered while the bot is stopped. `GET /prompts` lists the question.
 
+## The 9 PM try
+
+A scheduled 8 PM booking that surely got no court saves a one-time schedule for 9 PM the same night. The script does not drive this. `tests/test_fallback_9pm.py` does.
+
 ## Gotchas
 
 - Moving a row's run time does nothing while the bot runs, because its timer already sleeps until the old time. Restart the bot after the move.
