@@ -35,7 +35,7 @@ from utils.booking_date import select_booking_date, parse_booking_date, booking_
 from utils.debug_snapshot import save_debug_snapshot
 from utils.direct_api import (
     extract_booking_tokens, extract_cookies_from_context,
-    fire_parallel_bookings, COURT_IDS,
+    count_unclear, fire_parallel_bookings, COURT_IDS,
 )
 from utils.discord import notify_success, notify_failure, notify_start
 from utils.whatsapp import queue_booking_post
@@ -1180,6 +1180,9 @@ def main(
         # Format start time as HH:MM:SS
         start_time_str = f"{hour:02d}:{minute:02d}:00"
 
+        # bot.py reads this mark. A run that ends after it with no result JSON may have booked a court.
+        print("===REQUESTS_START===", flush=True)
+
         # Fire direct HTTP requests at the target time using the configured
         # timing spread. Default is one warmed HTTP/2 client per offset.
         results = fire_parallel_bookings(
@@ -1288,6 +1291,7 @@ def main(
                 "offsets_tried": offsets_tried_unique,
                 "total_attempts": len(results),
                 "timed_out": len(timed_out),
+                "unclear": count_unclear(failures),
                 "failure_reasons": failure_reasons[:5],
             }
             print(f"===RESULT_JSON==={json.dumps(result_json)}===END_RESULT_JSON===")

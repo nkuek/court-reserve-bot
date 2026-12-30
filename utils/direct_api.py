@@ -243,6 +243,11 @@ def build_reservation_payload(
     }
 
 
+def count_unclear(results: list[dict]) -> int:
+    """How many replies were gateway errors or unreadable pages, either of which can hide a booking that went through."""
+    return sum(r["response_status"] >= 500 or bool(r.get("unreadable")) for r in results)
+
+
 def fire_parallel_bookings(
     base_tokens: dict,
     cookies: dict,
@@ -654,7 +659,7 @@ def fire_parallel_bookings(
                     if val:
                         detection_headers[hdr] = val
 
-                is_success = False
+                is_success = unreadable = False
                 message = ""
                 if resp.status_code == 200:
                     try:
@@ -664,6 +669,7 @@ def fire_parallel_bookings(
                         is_success = bool(is_valid)
                     except Exception:
                         message = resp.text[:200]
+                        unreadable = True
                 elif resp.status_code == 403:
                     message = f"BLOCKED (likely Cloudflare challenge): {resp.text[:200]}"
                 elif resp.status_code == 429:
@@ -674,7 +680,7 @@ def fire_parallel_bookings(
 
                 return {
                     "success": is_success, "court": court_name, "court_short": court_short,
-                    "response_status": resp.status_code,
+                    "response_status": resp.status_code, "unreadable": unreadable,
                     "response_text": message or resp.text[:500],
                     "elapsed_ms": elapsed_ms, "offset_ms": offset_ms,
                     "client_idx": client_idx, "cf_ray": cf_ray,
