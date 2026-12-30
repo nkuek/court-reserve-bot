@@ -1,6 +1,6 @@
 # Book now
 
-A person books a court inside the six-day window, or looks at the free slots. The bot refuses both from 19:40 to 20:15 Eastern, while scheduled bookings race for courts.
+A person books a court inside the six-day window, or looks at the free slots. The bot refuses both from 19:40 to 20:15 and from 20:40 to 21:15 Eastern, while scheduled bookings race for courts.
 
 ## Sub-features
 
@@ -17,8 +17,8 @@ A person books a court inside the six-day window, or looks at the free slots. Th
 Preconditions: none.
 
 - **Book.** `POST /book` for court 7B, private. The stand-in script gets the date as `+2d`, the court's full name, `--private`, and `--no-wait`. `GET /tasks` shows `done`, and Clawd Office gets `Booked court 7B`. A private booking asks no question.
-- **Inside the window.** At 19:40 and 20:14, both routes answer 409 `quiet_window` with a `retry_at` of 20:15, and no script starts.
-- **Outside the window.** At 19:39 and 20:15, both routes work.
+- **Inside the window.** At 19:40 and 20:14, both routes answer 409 `quiet_window` with a `retry_at` of 20:15, and no script starts. At 20:40 and 21:14, `retry_at` is 21:15.
+- **Outside the window.** At 19:39, 20:15, 20:39, and 21:15, both routes work.
 
 ## Gotchas
 

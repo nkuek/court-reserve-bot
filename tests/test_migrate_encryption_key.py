@@ -233,6 +233,10 @@ class MigrateTest(MigrateCase):
             (19, 40, "", ["19:40"]),
             (20, 14, "", ["19:40"]),
             (20, 15, "", []),
+            (20, 39, "", []),
+            (20, 40, "", ["20:40"]),
+            (21, 14, "", ["20:40"]),
+            (21, 15, "", []),
             (12, 0, ps, ["bot.py, court_booking.py is running"]),
         ]:
             with self.subTest(hour=hour, minute=minute), mock.patch.object(self.m, "datetime") as clock, \

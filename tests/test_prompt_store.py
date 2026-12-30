@@ -4,8 +4,10 @@ import asyncio
 import json
 import unittest
 from datetime import datetime
+from unittest import mock
 
 from tests.prompt_store_case import COURT, DAY, PID, StoreCase
+from utils import prompt_store
 
 
 class RecordTest(StoreCase):
@@ -137,18 +139,18 @@ class ActionTest(StoreCase):
         self.assertEqual((self.stored()["stage"], self.stored()["pending_action"]), ("cant_play_menu", None))
 
     def test_quiet_window_refuses_confirm_cancel_and_handoff(self):
-        from utils.roster_loop import LOCAL_TZ
-
         self.run_actions("cant_play")
         self.quiet.return_value = True
+        clock = mock.Mock(wraps=datetime)
+        clock.now.side_effect = lambda tz=None: datetime(2026, 12, 16, 20, 41, tzinfo=tz)
+        patcher = mock.patch.object(prompt_store, "datetime", clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         e = self.error_of(("handoff", "Ann"))
         self.assertEqual(e.code, "quiet_window")
         self.run_actions("cancel")
         e = self.error_of("confirm_cancel")
-        self.assertEqual(e.code, "quiet_window")
-        retry = datetime.fromisoformat(e.retry_at)
-        self.assertEqual((retry.date(), retry.hour, retry.minute), (datetime.now(LOCAL_TZ).date(), 20, 15))
-        self.assertEqual(retry.utcoffset(), datetime.now(LOCAL_TZ).utcoffset())
+        self.assertEqual((e.code, e.retry_at), ("quiet_window", "2026-12-16T21:15:00-05:00"))
         self.run_jobs.assert_not_called()
         self.set_booker.assert_not_called()
         self.assertEqual((self.stored()["stage"], self.stored()["pending_action"]), ("confirm_cancel", None))

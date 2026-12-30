@@ -33,7 +33,7 @@ import utils.roster_loop as roster_loop
 from constants import now_eastern
 from utils import signup_app
 from utils.alerts import send_alert
-from utils.roster_loop import LOCAL_TZ, QUIET_END, _quiet_now
+from utils.roster_loop import LOCAL_TZ, _quiet_now, quiet_end
 
 log = logging.getLogger(__name__)
 
@@ -386,7 +386,7 @@ def _check(pid: str, action: str) -> dict:
 
 
 def _quiet_error() -> PromptError:
-    end = datetime.now(LOCAL_TZ).replace(hour=QUIET_END[0], minute=QUIET_END[1], second=0, microsecond=0)
+    end = quiet_end(datetime.now(LOCAL_TZ))
     return PromptError("quiet_window", f"The bot doesn't log in to CourtReserve while scheduled bookings run. Try again after {end:%-I:%M %p}.", end.isoformat())
 
 

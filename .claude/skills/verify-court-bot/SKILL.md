@@ -36,7 +36,7 @@ It changes nothing. It prints the checkout, the commit, the number of uncommitte
 | `schedule-create` | `POST /schedules` stores the right run time for a one-time booking |
 | `schedule-actions` | Pause, resume, skip, cancel, and delete each change the stored row |
 | `book` | `POST /book` starts `court_booking.py` with the right flags, lists the task, and alerts Clawd Office |
-| `quiet-window` | `/book` and `/availability` answer 409 at 19:40 and 20:14, and work at 19:39 and 20:15 |
+| `quiet-window` | `/book` and `/availability` answer 409 at 19:40, 20:14, 20:40, and 21:14, and work at 19:39, 20:15, 20:39, and 21:15 |
 | `courts` | `GET /courts` and `GET /courts/players` |
 | `loop-polls` | The poll dispatcher sends one due post to the right group, once |
 | `loop-outbox` | The outbox relay posts one final lineup, once |
@@ -73,7 +73,7 @@ The wait for the scheduled booking is shortened too. The API sets a run time two
 
 - A real CourtReserve login, booking, cancel, transfer, or availability check, and all of `court_booking.py`, `check_slots.py`, and `roster_sync.py`.
 - A real WhatsApp post, the sidecar in `whatsapp/`, the real sign-up app, and the real Clawd Office. The stub's replies follow the bot's own client code.
-- A failed booking, and the failure notices through `DISCORD_WEBHOOK_URL`.
+- A failed booking, the 9 PM try that follows a failed 8 PM one, and the failure notices through `DISCORD_WEBHOOK_URL`.
 - The bot Mac: its settings, its database, autodeploy, and launchd.
 - The routes on the `skipped` lines, the weekly timer, the reminder an hour before a run, and the 5-minute sweep after its first pass.
 

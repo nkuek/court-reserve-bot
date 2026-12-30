@@ -13,7 +13,7 @@ from tests.test_autodeploy_sidecar import AutodeployHarness
 FAKE_PYTHON = """#!/bin/sh
 case "$2" in
   *send_discord_notification*) printf '%s\\n' "$3" >>"$T/notices"; exit 0 ;;
-  *QUIET_START*) exit 1 ;;
+  *in_quiet_window*) exit 1 ;;
 esac
 if [ "$1 $2" = "-m pip" ]; then
   if [ -n "$NO_PIP" ]; then echo "$0: No module named pip"; exit 1; fi

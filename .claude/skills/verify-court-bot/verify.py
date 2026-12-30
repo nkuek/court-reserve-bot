@@ -467,19 +467,19 @@ def run_checks(run):
     def quiet_window():
         body = {"date": eastern_day(1), "time": "19:00", "duration": 1, "private": True}
         before = len(run.jsonl("stub_booking.jsonl")), len(run.jsonl("stub_slots.jsonl"))
-        for inside in ("19:40", "20:14"):
+        for inside, end in (("19:40", "20:15"), ("20:14", "20:15"), ("20:40", "21:15"), ("21:14", "21:15")):
             run.clock(inside)
             for reply in (run.call("POST", "/book", body), run.call("GET", f"/availability?date={eastern_day(1)}")):
                 expect(f"at {inside}", (reply[0], reply[1].get("error")), (409, "quiet_window"))
-                need(f"retry_at is not 20:15: {reply[1]}", "T20:15:00" in reply[1].get("retry_at", ""))
+                need(f"retry_at is not {end}: {reply[1]}", f"T{end}:00" in reply[1].get("retry_at", ""))
         expect("scripts run inside the window", (len(run.jsonl("stub_booking.jsonl")), len(run.jsonl("stub_slots.jsonl"))), before)
-        for outside, ahead in (("19:39", 1), ("20:15", 2)):
+        for outside, ahead in (("19:39", 1), ("20:15", 2), ("20:39", 3), ("21:15", 4)):
             run.clock(outside)
             booked_task({**body, "date": eastern_day(ahead)}, {"--date": f"+{ahead}d"})
             # Two dates, because the bot caches each date's answer for a minute.
             slots = run.ok("GET", f"/availability?date={eastern_day(ahead)}")["slots"]
             expect(f"slots at {outside}", slots, [{"time": "20:30", "courts": ["5C"]}, {"time": "21:00", "courts": ["5C", "7A"]}])
-        return "409 at 19:40 and 20:14, normal at 19:39 and 20:15"
+        return "409 at 19:40, 20:14, 20:40, and 21:14, normal at 19:39, 20:15, 20:39, and 21:15"
 
     def courts():
         day = eastern_day(1)

@@ -17,7 +17,7 @@ from constants import MAX_DAYS_AHEAD, VALID_DURATIONS, now_eastern
 from utils import prompt_store, signup_app, task_registry
 from utils.api import schedules as sched_map
 from utils.api.errors import STATUS, ApiError
-from utils.roster_loop import QUIET_END, QUIET_START
+from utils.roster_loop import in_quiet_window, quiet_end
 
 log = logging.getLogger(__name__)
 
@@ -53,9 +53,9 @@ def script_date(day: date_cls, today: date_cls) -> str:
 def quiet_error(now: datetime | None = None) -> ApiError | None:
     """The 409 for calls that log in to CourtReserve while scheduled bookings race, or None outside the window."""
     now = now or now_eastern()
-    if not QUIET_START <= (now.hour, now.minute) < QUIET_END:
+    if not in_quiet_window(now):
         return None
-    end = now.replace(hour=QUIET_END[0], minute=QUIET_END[1], second=0, microsecond=0)
+    end = quiet_end(now)
     return ApiError(
         "quiet_window",
         f"The bot doesn't log in to CourtReserve while scheduled bookings run. Try again after {end:%-I:%M %p}.",

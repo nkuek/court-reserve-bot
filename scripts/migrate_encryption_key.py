@@ -28,8 +28,8 @@ from zoneinfo import ZoneInfo
 from cryptography.fernet import Fernet, InvalidToken
 from dotenv import dotenv_values
 
-# The nightly bookings run in this window, so the bot must stay up.
-QUIET_START, QUIET_END = (19, 40), (20, 15)
+# The nightly bookings and their 9 PM tries run in these windows, so the bot must stay up.
+QUIET_WINDOWS = (((19, 40), (20, 15)), ((20, 40), (21, 15)))
 # Matched at the start of a command line, because the tmux server repeats its first session's command in its own.
 RUNNING = re.compile(r"(?:[^ ]*/)?(?:python[0-9.]*|uv) (?:run )?(?:[^ ]*/)?((?:bot|court_booking|roster_sync)\.py)", re.IGNORECASE)
 
@@ -42,8 +42,9 @@ def blockers() -> list[str]:
     """What makes a migration unsafe right now."""
     out = []
     now = datetime.now(ZoneInfo("America/New_York"))
-    if QUIET_START <= (now.hour, now.minute) < QUIET_END:
-        out.append("It is between 19:40 and 20:15 Eastern, when the nightly bookings run.")
+    for (h1, m1), (h2, m2) in QUIET_WINDOWS:
+        if (h1, m1) <= (now.hour, now.minute) < (h2, m2):
+            out.append(f"It is between {h1}:{m1} and {h2}:{m2} Eastern, when the nightly bookings run.")
     commands = subprocess.run(["ps", "-Ao", "command"], capture_output=True, text=True, check=True).stdout.splitlines()
     names = sorted({m.group(1) for m in map(RUNNING.match, commands) if m})
     if names:

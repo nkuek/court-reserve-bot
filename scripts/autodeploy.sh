@@ -173,9 +173,8 @@ if "$PYTHON" -c '
 import sys
 from datetime import datetime
 from constants import LOCAL_TZ
-from utils.roster_loop import QUIET_START, QUIET_END
-now = datetime.now(LOCAL_TZ)
-sys.exit(0 if QUIET_START <= (now.hour, now.minute) < QUIET_END else 1)
+from utils.roster_loop import in_quiet_window
+sys.exit(0 if in_quiet_window(datetime.now(LOCAL_TZ)) else 1)
 ' 2>/dev/null; then
   quiet=1
 else

@@ -27,8 +27,8 @@ SCRIPT = ROOT / "roster_sync.py"
 
 # A lineup that failed to sync waits this long before the next attempt.
 RETRY_AFTER_S = 30 * 60
-# Scheduled bookings fire at 19:55. A second login then could slow the race for a court.
-QUIET_START, QUIET_END = (19, 40), (20, 15)
+# Scheduled bookings fire at 19:55, and their 9 PM tries at 20:55. A second login then could slow the race for a court.
+QUIET_WINDOWS = (((19, 40), (20, 15)), ((20, 40), (21, 15)))
 RUN_TIMEOUT_S = 15 * 60
 
 
@@ -50,9 +50,18 @@ def _fingerprint(players: list[dict]) -> str:
     return hashlib.sha256(json.dumps(names).encode()).hexdigest()[:16]
 
 
+def in_quiet_window(now: datetime) -> bool:
+    return any(start <= (now.hour, now.minute) < end for start, end in QUIET_WINDOWS)
+
+
+def quiet_end(now: datetime) -> datetime:
+    """The end of the quiet window that now is in. Outside one, the end of the day's next window, or of its last."""
+    ends = [now.replace(hour=h, minute=m, second=0, microsecond=0) for _, (h, m) in QUIET_WINDOWS]
+    return next((end for end in ends if now < end), ends[-1])
+
+
 def _quiet_now() -> bool:
-    now = datetime.now(LOCAL_TZ)
-    return QUIET_START <= (now.hour, now.minute) < QUIET_END
+    return in_quiet_window(datetime.now(LOCAL_TZ))
 
 
 def due_jobs(sessions: list[dict], state: dict, booker: str, now: float) -> list[dict]:

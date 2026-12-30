@@ -54,7 +54,7 @@ def set_login(user_id: int) -> None:
         raise RuntimeError("The saved login did not read back the same.")
     print("Saved the login, and it reads back the same. The next booking uses it.")
     print("Roster sync, cancels, and hand-offs sign in with EMAIL and PASSWORD in .env.")
-    print("If they are the same account, change those too, then restart the bot outside 19:40 to 20:15 Eastern.")
+    print("If they are the same account, change those too, then restart the bot outside 19:40 to 20:15 and 20:40 to 21:15 Eastern.")
 
 
 def check_logins(user_id: int) -> bool:

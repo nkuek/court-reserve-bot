@@ -29,7 +29,7 @@ GIT_ENV = {
 FAKE_PYTHON = """#!/bin/sh
 case "$2" in
   *send_discord_notification*) printf '%s\\n' "$3" >>"$T/notices"; exit 0 ;;
-  *QUIET_START*) exit 1 ;;
+  *in_quiet_window*) exit 1 ;;
 esac
 [ "$1" = bot.py ] && touch "$T/bot_started"
 exit 0
